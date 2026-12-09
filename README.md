@@ -1,3 +1,205 @@
 # Nexus-Trade
 
 A project dedicated to trading strategy research, backtesting, statistical analysis, and quantitative modeling.
+
+## Objective
+
+Build a reliable environment for researching and evaluating trading strategies, starting with the Brazilian market (B3). Later phases may add statistical analysis and machine learning.
+
+**Current phase (1):** a small, transparent intraday backtesting framework for B3 cash equities. It is long-only, holds one position at a time and is flat every night. It's driven from a Jupyter notebook. The priority is correctness and transparency, not finding a profitable strategy.
+
+## Project structure
+
+```text
+nexus_trade/
+├── data/historical/          # downloaded/imported market data (local cache, NOT committed)
+├── notebooks/
+│   └── 01_basic_backtest.ipynb   # main interface: configure, run, inspect
+├── outputs/                  # executed notebooks and other generated files (NOT committed)
+├── src/nexus_trade/
+│   ├── market.py             # B3 facts: session hours, lot size, fee references (with sources)
+│   ├── data.py               # Yahoo download + cache, CSV/Parquet import, validation, resampling
+│   ├── strategies.py         # strategy functions, registry, look-ahead check
+│   ├── backtest.py           # bar-by-bar execution engine (costs, sizing, session rules)
+│   ├── metrics.py            # performance summary, daily performance, drawdown
+│   └── visualization.py      # Plotly charts and readable tables
+├── tests/                    # pytest suite on deterministic synthetic data
+├── pyproject.toml            # package metadata + pytest/ruff settings
+└── requirements.txt          # pinned dependencies (includes the package itself, editable)
+```
+
+## Setup
+
+Requires Python 3.13 (Windows commands shown; use `source .venv/bin/activate` on Linux/macOS).
+
+```powershell
+py -3.13 -m venv .venv
+.venv\Scripts\Activate.ps1          # Git Bash: source .venv/Scripts/activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt     # also installs src/nexus_trade in editable mode
+pytest                              # should report all tests passing
+```
+
+**Always run Jupyter from the activated virtual environment.** Alternatively, select the `.venv` interpreter as the notebook kernel in VS Code/Cursor. Otherwise the generic `python3` kernel may start a global Python that doesn't have the project installed (`ModuleNotFoundError: nexus_trade`).
+
+## Running your first backtest
+
+1. Activate the venv and start JupyterLab: `jupyter lab`. Or open the notebook in VS Code/Cursor with the `.venv` kernel.
+2. Open `notebooks/01_basic_backtest.ipynb`.
+3. Edit the configuration cell (ticker, dates, timeframe, capital, strategy, costs, session rules).
+4. Run all cells. The notebook downloads (or reads cached) data, validates it, runs the strategy and the backtest, checks the run's internal consistency, and shows the summary, charts and trade list.
+
+To execute the notebook headlessly (output goes to the ignored `outputs/` folder):
+
+```powershell
+jupyter nbconvert --to notebook --execute notebooks/01_basic_backtest.ipynb --output-dir outputs
+```
+
+The committed notebook is kept **without outputs**, because outputs would embed market data. Clear the outputs before committing changes to it.
+
+## Historical market data
+
+### Sources investigated (December 2026)
+
+| Source | Intraday? | Access | Verdict |
+|---|---|---|---|
+| **Yahoo Finance (yfinance)** | Yes: 1m (~7 days per request, last 30 days), 2m-90m (last ~60 sessions), 60m (~730 sessions) | Free, no account; unofficial API, delayed, personal/research use | **Used for the demo** |
+| B3 COTAHIST | No: daily only | Free | Not suitable for intraday |
+| B3 UP2DATA / market data | Yes (incl. tick data) | Paid, licensed | Out of scope for now |
+| Clear: ProfitChart / MetaTrader 5 | Yes, depth depends on broker/platform | Account + platform; manual export (Profit) or `MetaTrader5` Python package (Windows terminal) | Import exported files via CSV/Parquet |
+| Local CSV / Parquet | Whatever you have | — | Supported (`load_file`) |
+
+### Yahoo Finance: what to know
+
+These points were verified against the live API on 2026-12-08/09 with PETR4.SA:
+
+- **Short history.** 5m bars are only available for about the last 60 sessions. Every download is merged into a local Parquet cache (`data/historical/yahoo/<SYMBOL>_<interval>.parquet`), so history **accumulates** if you re-run regularly. The cache is only refreshed when recent sessions are missing, and the current (incomplete) session is never cached.
+- **Session coverage.** Yahoo serves bars only from 10:00 to 17:00 (America/Sao_Paulo). B3 trading runs to 18:00 since **2026-11-03** (closing call 17:55-18:00), so **the last hour of every session since then is missing** in Yahoo data. Before that date, the closing-call bar (16:55) is usually missing. The data report flags all of this; the default `FLATTEN_TIME = "16:45"` keeps the simulation inside the covered window.
+- **Missing and zero-volume bars.** Some bars are absent (mostly at the open) and some have zero volume. Missing bars are never filled. Zero-volume bars are removed, because no trade happened and their prices are not executable. Both are reported.
+- **Prices.** Intraday prices are **not dividend-adjusted** ('Adj Close' equals 'Close'), which is what you want for tradable intraday prices. Yahoo may retroactively adjust history for splits; the cache warns if previously cached prices are revised. Positions never stay open overnight, so dividends do not affect trade P&L.
+- **Terms.** Yahoo data is for personal/research use. It must not be redistributed, which is why `data/` and `outputs/` are gitignored.
+
+### Importing your own data (CSV/Parquet)
+
+Set `DATA_SOURCE = "file"` and `DATA_FILE = "path/to/file.csv"` in the notebook, or call `load_file` directly:
+
+```python
+raw = load_file("data/historical/petr4_1m.csv",
+                column_map={"Date": "timestamp", "Vol": "volume"})  # rename to the internal names
+data, report = prepare_data(raw)
+data = resample_ohlcv(data, "5m")   # optional: aggregate 1m bars to 5m within each session
+```
+
+Requirements: one row per bar, with a `timestamp` (bar **start** time) and `open, high, low, close, volume` columns. Naive timestamps are read as America/Sao_Paulo; timezone-aware ones are converted. Use unadjusted, tradable prices.
+
+### Validation performed by `prepare_data`
+
+Validation runs these steps and never fills or fabricates data:
+
+1. Timezone normalization to America/Sao_Paulo and chronological sort.
+2. Duplicates: exact duplicates are removed; conflicting duplicates raise an error.
+3. Removal of rows with missing values, non-positive prices or negative volume, inconsistent OHLC, zero volume, or timestamps outside the official session.
+4. Session identification and a per-session table: bars received vs expected, missing bars, and late starts or early ends versus the official schedule.
+
+`check_coverage` then compares the requested period with the sessions actually available. It reports late starts, early ends and weekdays without data (B3 holidays or provider gaps).
+
+## Writing a new strategy
+
+A strategy is a plain function that receives clean bars and returns signals:
+
+```python
+def breakout(data, window=12):
+    high = data["high"].rolling(window).max().shift(1)   # previous bars only
+    low = data["low"].rolling(window).min().shift(1)
+    signal = pd.Series(0, index=data.index)
+    signal[data["close"] > high] = 1    # enter long
+    signal[data["close"] < low] = -1    # exit long
+    return pd.DataFrame({"upper": high, "lower": low, "signal": signal})
+```
+
+Rules:
+
+- Return a DataFrame on the same index, containing a `signal` column with values `1` (enter long), `-1` (exit long) or `0`. Other columns are treated as indicators and plotted on the price chart.
+- The value at bar *t* may only use data up to the close of bar *t*.
+- Do not handle orders, quantities, costs or capital; the engine does that.
+
+Use it in the notebook with `STRATEGY = breakout` and `STRATEGY_PARAMS = {"window": 12}`, or register it in `STRATEGIES` in `strategies.py` to refer to it by name. The notebook runs `check_no_lookahead`, which re-runs the strategy on truncated histories and fails if past signals change when future bars are added.
+
+## Backtesting and execution assumptions
+
+- **One asset, long-only, at most one open position, market orders, no leverage, no overnight positions.**
+- **No look-ahead:** the signal of bar *t* is read at the close of *t*; the order fills at the **open of the next bar**. Bars before `START_DATE` only warm up indicators (no orders).
+- **Entries** fill only if the next bar:
+  - belongs to the same session;
+  - directly follows the signal bar (no missing candle in between);
+  - starts before `ENTRY_CUTOFF` (default 16:30).
+
+  Otherwise the order is cancelled and logged with the reason. Signals never carry over to the next session.
+- **Exits** fill at the open of the next available bar of the same session.
+- **Mandatory liquidation:** open positions are sold at the open of the first bar at or after `FLATTEN_TIME` (default 16:45). This rule is fixed in advance and does not depend on hindsight.
+- **Incomplete sessions:** a session is traded only if its data contains a bar at or after `FLATTEN_TIME`, so a liquidation price exists. Holding a position at the end of a session is treated as an engine error.
+- **Sizing:**
+  - The quantity is the largest multiple of `LOT_SIZE` whose cost, including fees and slippage, fits in `CAPITAL_ALLOCATION` × cash, estimated at the signal bar's close.
+  - At the fill, the quantity is reduced if the actual cost exceeds the available cash, or the order is cancelled if not even one lot fits.
+  - Cash never goes negative.
+- **Costs**, charged on entry and exit:
+  - fixed BRL per order;
+  - proportional bps of traded value;
+  - slippage in bps against you (buy above / sell below the bar open).
+- **Accounting:**
+  - Equity = cash + quantity × close, marked to market at each bar close.
+  - Gross P&L is computed at raw bar-open prices.
+  - Net P&L = gross − fees − slippage.
+  - All results are **before income tax**.
+
+### Cost parameters: verified vs illustrative
+
+| Parameter | Default | Status |
+|---|---|---|
+| `TRANSACTION_COST_BPS` | 2.3 | **Verified:** B3 cash-equity day-trade fees, lowest volume tier (0.00500% negotiation + 0.01800% CCP = 0.0230% per side, taxes included). Source: [B3 fee page](https://www.b3.com.br/pt_br/produtos-e-servicos/tarifas/listados-a-vista-e-derivativos/renda-variavel/tarifas-de-acoes-e-fundos-de-investimento/a-vista/), accessed 2026-12-08 (the page shows no effective date). Higher tiers go down to 0.0115%. |
+| `FIXED_COST_PER_ORDER` | 0.00 | **Unverified:** third-party 2026 reviews report zero brokerage at Clear for self-directed electronic stock orders. Clear's own cost page could not be read automatically (HTTP 403). Check it before trading. |
+| `SLIPPAGE_BPS` | 2.0 | **Illustrative assumption**, not measured. |
+| `LOT_SIZE` | 100 | **Verified:** standard B3 lot for most stocks, including PETR4. Odd lots (1-99) trade in the separate fractional market (ticker suffix `F`); `LOT_SIZE = 1` only approximates it. |
+| Session hours | 10:00-17:00 while US DST is in effect, else 10:00-18:00 | **Verified for 2026:** [B3 trading hours](https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/horario-de-negociacao/acoes/) (10:00-17:55 + closing call to 18:00 since 2026-11-03). Earlier years differ; pass a custom schedule to `prepare_data` if needed. |
+
+Income tax on day trades (20% of monthly net profit, with 1% withheld at source) is not modelled.
+
+## Performance metrics
+
+`summarize` reports:
+
+- **Financial:** initial and final capital, gross and net P&L, fees, slippage, total return, average daily return.
+- **Trading:** sessions, completed trades, winners and losers, win rate, average and largest win and loss, profit factor, average duration.
+- **Risk:** maximum drawdown (BRL and %, on bar-close equity), annualized Sharpe ratio on daily returns, profitable trading days, time in market.
+
+The Sharpe ratio requires at least 20 daily returns and some variability; the risk-free rate defaults to 0%.
+
+Undefined metrics (no trades, no losing trades, too few observations) are shown as `n/a` with a note, never as zero. A profit factor with no losses is shown as ∞.
+
+## Tests
+
+```powershell
+pytest
+ruff check .
+```
+
+The suite uses deterministic **synthetic** data with hand-computed expectations. It covers:
+
+- profitable and losing trades, capital accounting, fees, slippage and lot sizing;
+- next-bar execution (no look-ahead), the strategy causality check, intraday liquidation and the entry cutoff;
+- insufficient capital, incomplete sessions and missing candles, signals not carried overnight, the warm-up period, and runs with no trades;
+- drawdown calculation, undefined metrics, and data validation and import.
+
+## Known limitations
+
+- Execution is simulated on OHLC bars at bar opens. There is no order book, no partial fills, no queue position and no market impact beyond the slippage parameter.
+- Yahoo intraday data:
+  - is unofficial and delayed;
+  - covers only a short history (accumulated locally through the cache);
+  - is missing the last session hour since 2026-11-03;
+  - has occasional missing or zero-volume bars.
+- No B3 holiday calendar: weekdays without data are reported, not classified. Exceptional sessions (e.g. Ash Wednesday's late opening) are not modelled; they show up as late starts in the data report.
+- The B3 session-hours rule is verified for 2026; older data may follow other schedules.
+- Indicators span session boundaries, including the overnight gap and, for Yahoo, the missing last hour.
+- Fees use one proportional tier and ignore monthly volume discounts. Brokerage, platform fees and taxes are not modelled.
+- A single asset, long-only. Short selling, futures (e.g. WIN/WDO), leverage, multiple assets, optimization and live trading are out of scope for this phase.

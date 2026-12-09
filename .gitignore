@@ -131,3 +131,15 @@ $RECYCLE.BIN/
 # ---------------------------------------------------------------------------
 *.log
 logs/
+
+# ---------------------------------------------------------------------------
+# Market data and generated outputs
+# Never commit datasets: provider terms (e.g. Yahoo Finance) forbid redistribution.
+# ---------------------------------------------------------------------------
+data/*
+!data/historical/
+data/historical/*
+!data/historical/.gitkeep
+*.parquet
+*.feather
+outputs/

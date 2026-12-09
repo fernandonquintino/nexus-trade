@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nexus-trade"
+version = "0.1.0"
+description = "Trading strategy research, backtesting, statistical analysis, and quantitative modeling."
+readme = "README.md"
+requires-python = ">=3.13"
+# Dependencies are pinned in requirements.txt (single source of truth).
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+extend-include = ["*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
