@@ -484,6 +484,38 @@ def _first_weekday_on_or_after(day: date) -> date:
     return day
 
 
+def compare_sources(a: pd.DataFrame, b: pd.DataFrame, labels=("a", "b")) -> pd.DataFrame:
+    """Per-session comparison of two clean datasets (e.g. Yahoo vs MetaTrader 5).
+
+    For each session present in both: bar counts, last bar of each source, bars with the same
+    timestamp in both, median/max absolute close difference (%) on those shared bars, and the
+    volume ratio b/a on shared bars. Large or systematic differences point to timestamp
+    misalignment, adjusted prices or different volume definitions.
+    """
+    la, lb = labels
+    common = sorted(set(a["session"]) & set(b["session"]))
+    rows = {}
+    for day in common:
+        da, db = a[a["session"] == day], b[b["session"] == day]
+        shared = da.index.intersection(db.index)
+        diff = (db.loc[shared, "close"] / da.loc[shared, "close"] - 1).abs() * 100
+        volume_a = da.loc[shared, "volume"].sum()
+        rows[day] = {
+            f"bars_{la}": len(da),
+            f"bars_{lb}": len(db),
+            "shared_bars": len(shared),
+            f"last_bar_{la}": da.index[-1].time(),
+            f"last_bar_{lb}": db.index[-1].time(),
+            "close_diff_median_pct": diff.median() if len(shared) else float("nan"),
+            "close_diff_max_pct": diff.max() if len(shared) else float("nan"),
+            f"volume_ratio_{lb}_{la}": (db.loc[shared, "volume"].sum() / volume_a
+                                        if volume_a else float("nan")),
+        }
+    table = pd.DataFrame.from_dict(rows, orient="index")
+    table.index.name = "session"
+    return table
+
+
 def resample_ohlcv(data: pd.DataFrame, timeframe: str | pd.Timedelta) -> pd.DataFrame:
     """Aggregate clean bars to a coarser timeframe within each session.
 

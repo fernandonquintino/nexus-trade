@@ -28,6 +28,9 @@ pyarrow==26.0.1
 
 # Market data (Yahoo Finance; unofficial API, personal/research use)
 yfinance==1.8.0
+# MetaTrader 5 terminal connector (official MetaQuotes package; Windows-only wheels).
+# Needs a running, logged-in MT5 terminal (e.g. Clear) to provide any data.
+MetaTrader5==5.0.6231; sys_platform == "win32"
 
 # Development and testing
 pytest==9.2.0

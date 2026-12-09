@@ -14,11 +14,13 @@ Build a reliable environment for researching and evaluating trading strategies, 
 nexus_trade/
 ├── data/historical/          # downloaded/imported market data (local cache, NOT committed)
 ├── notebooks/
-│   └── 01_basic_backtest.ipynb   # main interface: configure, run, inspect
+│   ├── 01_basic_backtest.ipynb   # main interface: configure, run, inspect
+│   └── 02_mt5_evaluation.ipynb   # MetaTrader 5 (Clear) data evaluation, needs a live terminal
 ├── outputs/                  # executed notebooks and other generated files (NOT committed)
 ├── src/nexus_trade/
 │   ├── market.py             # B3 facts: session hours, lot size, fee references (with sources)
 │   ├── data.py               # Yahoo download + cache, CSV/Parquet import, validation, resampling
+│   ├── mt5.py                # MetaTrader 5 terminal loader + diagnostics (read-only prototype)
 │   ├── strategies.py         # strategy functions, registry, look-ahead check
 │   ├── backtest.py           # bar-by-bar execution engine (costs, sizing, session rules)
 │   ├── metrics.py            # performance summary, daily performance, drawdown
@@ -66,7 +68,8 @@ The committed notebook is kept **without outputs**, because outputs would embed 
 | **Yahoo Finance (yfinance)** | Yes: 1m (~7 days per request, last 30 days), 2m-90m (last ~60 sessions), 60m (~730 sessions) | Free, no account; unofficial API, delayed, personal/research use | **Used for the demo** |
 | B3 COTAHIST | No: daily only | Free | Not suitable for intraday |
 | B3 UP2DATA / market data | Yes (incl. tick data) | Paid, licensed | Out of scope for now |
-| Clear: ProfitChart / MetaTrader 5 | Yes, depth depends on broker/platform | Account + platform; manual export (Profit) or `MetaTrader5` Python package (Windows terminal) | Import exported files via CSV/Parquet |
+| Clear: MetaTrader 5 | Yes: 1m+ bars and ticks; depth depends on Clear's server | Clear account with MT5 enabled + terminal running on Windows; official `MetaTrader5` Python package | **Prototype loader (`load_mt5`), pending live validation:** see below |
+| Clear: ProfitChart | Yes, depth depends on platform | Account + platform; manual export | Import exported files via CSV/Parquet |
 | Local CSV / Parquet | Whatever you have | — | Supported (`load_file`) |
 
 ### Yahoo Finance: what to know
@@ -91,6 +94,58 @@ data = resample_ohlcv(data, "5m")   # optional: aggregate 1m bars to 5m within e
 ```
 
 Requirements: one row per bar, with a `timestamp` (bar **start** time) and `open, high, low, close, volume` columns. Naive timestamps are read as America/Sao_Paulo; timezone-aware ones are converted. Use unadjusted, tradable prices.
+
+### MetaTrader 5 via Clear (evaluation, December 2026)
+
+**Status:** the prototype `nexus_trade.mt5` is tested against a simulated terminal only. It is **not yet validated against a live Clear terminal**; run `notebooks/02_mt5_evaluation.ipynb` before relying on it.
+
+**How the integration works.** There is no web/REST API. The official `MetaTrader5` package (MetaQuotes; Windows-only wheels, including Python 3.13) talks over local IPC to an MT5 terminal that is installed, **running and logged in** on the same Windows machine. Without a terminal, `initialize()` fails with "IPC initialize failed, MetaTrader 5 x64 not found" (verified on this machine).
+
+The package offers market data (bars, ticks, symbol specifications, order book) and trading functions (`order_send`, positions, history). `nexus_trade.mt5` uses only the data functions and never handles credentials.
+
+**Clear specifics.** These come from search-engine snippets of Clear's pages and third-party sources; Clear's site refused automated access, so confirm them with Clear.
+
+- MT5 is listed as free for real accounts; the demo account is reported at R$ 9.90/month.
+- Servers: **CLEAR PRD** (real) and **CLEAR DEMO** (demo).
+- The MT5 password is generated in the Clear area (*Minha Conta → Senhas → Senha MetaTrader 5*) once the platform is contracted.
+- MT5 is commonly used at Clear for mini contracts (WIN/WDO) and robots. Check in the terminal (notebook 02 diagnostics) that cash-equity tickers such as PETR4 are available.
+
+**Expected advantages over Yahoo** (to be confirmed with notebook 02):
+
+- full sessions, including 17:00-18:00 and the closing call;
+- 1m bars with longer history (broker-dependent: months to years) and tick data;
+- real traded volume;
+- the same broker feed you would trade on, with a trading API available for later phases.
+
+**Drawbacks:**
+
+- Windows-only, and the desktop terminal must be running and logged in, so there is no cloud, Linux or CI usage.
+- History depth is unknown until tested; it depends on Clear's server and the terminal's *Max bars in chart* setting.
+- The MetaQuotes docs are ambiguous about whether bar times are UTC or the server clock.
+- Data is for personal use only, with no redistribution.
+- The same package can send real orders; this project keeps MT5 access read-only.
+
+**One-time setup for the evaluation:**
+
+1. Enable MT5 at Clear and generate the MT5 password.
+2. Install the MT5 terminal and log in to CLEAR PRD.
+3. Add PETR4 to Market Watch and set *Tools → Options → Charts → Max bars in chart* to *Unlimited*.
+4. Run `notebooks/02_mt5_evaluation.ipynb` and fill in its checklist.
+
+**Usage:** set `DATA_SOURCE = "mt5"` in notebook 01, or:
+
+```python
+from nexus_trade import load_mt5, mt5_diagnostics, prepare_data
+print("\n".join(mt5_diagnostics("PETR4")))
+raw = load_mt5("PETR4", "2026-09-15", "2026-12-08", timeframe="5m")
+data, report = prepare_data(raw)
+```
+
+Loader behavior:
+
+- Bars are merged into `data/historical/mt5/`, so backtests can be re-run offline without the terminal. The current session is excluded.
+- `server_tz` (default America/Sao_Paulo, since B3 servers are expected to run on Brasilia time) states how bar times are read. Loads whose sessions appear shifted from the 10:00 open are refused, not cached, and the error suggests the fix.
+- `volume="real"` (shares traded) is the default. The loader refuses data without real volume rather than silently using tick counts.
 
 ### Validation performed by `prepare_data`
 
@@ -188,7 +243,8 @@ The suite uses deterministic **synthetic** data with hand-computed expectations.
 - profitable and losing trades, capital accounting, fees, slippage and lot sizing;
 - next-bar execution (no look-ahead), the strategy causality check, intraday liquidation and the entry cutoff;
 - insufficient capital, incomplete sessions and missing candles, signals not carried overnight, the warm-up period, and runs with no trades;
-- drawdown calculation, undefined metrics, and data validation and import.
+- drawdown calculation, undefined metrics, and data validation and import;
+- the MetaTrader 5 loader against a fake terminal: timestamp conventions, real vs tick volume, caching and offline fallback, refusal of shifted data, diagnostics privacy, and the Yahoo/MT5 comparison.
 
 ## Known limitations
 
@@ -198,6 +254,7 @@ The suite uses deterministic **synthetic** data with hand-computed expectations.
   - covers only a short history (accumulated locally through the cache);
   - is missing the last session hour since 2026-11-03;
   - has occasional missing or zero-volume bars.
+- The MetaTrader 5 loader is a prototype tested only against a simulated terminal. Validate it with notebook 02 before relying on it.
 - No B3 holiday calendar: weekdays without data are reported, not classified. Exceptional sessions (e.g. Ash Wednesday's late opening) are not modelled; they show up as late starts in the data report.
 - The B3 session-hours rule is verified for 2026; older data may follow other schedules.
 - Indicators span session boundaries, including the overnight gap and, for Yahoo, the missing last hour.
