@@ -150,6 +150,11 @@ def test_win_preset_converts_ticks_and_per_side_fees():
     assert exp.with_(slippage_ticks_per_side=2).costs().slippage_points == 10
     assert report_path(exp).relative_to(PROJECT_ROOT).as_posix() == (
         "outputs/reports/WIN_N_5m/moving_average_sw_9_lw_21_rs.md")
+    # Session rules relative to each session's official close (WIN hours changed over time).
+    config = exp.backtest_config()
+    assert (config.entry_cutoff_before_close, config.flatten_before_close) == (55, 25)
+    fixed = exp.with_(entry_cutoff_before_close=None, flatten_before_close=None)
+    assert not fixed.backtest_config().relative_session_times
 
 
 def test_write_report_from_a_file_source(tmp_path):

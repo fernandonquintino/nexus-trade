@@ -70,6 +70,49 @@ def sharpe_ratio(daily_returns: pd.Series, risk_free_rate: float = 0.0):
     return float(value), note
 
 
+def sortino_ratio(daily_returns: pd.Series, target: float = 0.0):
+    """Annualized Sortino ratio: mean excess daily return over the downside deviation
+    sqrt(mean(min(r - target, 0)^2)) of all days, times sqrt(252). (value, note)."""
+    n = len(daily_returns)
+    if n < MIN_SHARPE_OBSERVATIONS:
+        return None, f"needs >= {MIN_SHARPE_OBSERVATIONS} daily returns (have {n})"
+    excess = daily_returns - target
+    downside = math.sqrt(float((excess.clip(upper=0) ** 2).mean()))
+    if math.isclose(downside, 0.0, abs_tol=1e-12):
+        if excess.mean() > 0:
+            return math.inf, "no losing days (infinite)"
+        return None, "no losing days and no gains"
+    value = excess.mean() / downside * math.sqrt(TRADING_DAYS_PER_YEAR)
+    return float(value), (f"annualized (sqrt {TRADING_DAYS_PER_YEAR}), target {target:.0%}, "
+                          f"{n} daily returns")
+
+
+def annualized_return(initial: float, final: float, sessions: int):
+    """Compound annual growth over ``sessions`` trading days (252 per year). (value, note)."""
+    if sessions < MIN_SHARPE_OBSERVATIONS:
+        return None, f"needs >= {MIN_SHARPE_OBSERVATIONS} sessions (have {sessions})"
+    if final <= 0:
+        return None, "equity reached zero or below"
+    value = (final / initial) ** (TRADING_DAYS_PER_YEAR / sessions) - 1
+    return float(value), f"compounded over {sessions} sessions, {TRADING_DAYS_PER_YEAR} per year"
+
+
+def calmar_ratio(annual_return, max_dd_pct: float):
+    if annual_return is None:
+        return None, "annualized return undefined"
+    if math.isclose(max_dd_pct, 0.0, abs_tol=1e-12):
+        return None, "no drawdown"
+    return float(annual_return / max_dd_pct), "annualized return / max drawdown (%)"
+
+
+def monthly_pnl(result: BacktestResult) -> pd.Series:
+    """Net P&L per calendar month over all sessions in the period (months without trades
+    count as zero; months without data are absent)."""
+    daily = daily_performance(result)
+    months = pd.PeriodIndex(pd.to_datetime(pd.Index(daily.index)), freq="M")
+    return daily["pnl"].groupby(months).sum()
+
+
 def summarize(result: BacktestResult, risk_free_rate: float = 0.0) -> pd.DataFrame:
     """Performance summary as a table: section, metric, value, unit, note."""
     cfg, p, trades = result.config, result.portfolio, result.trades
@@ -94,7 +137,10 @@ def summarize(result: BacktestResult, risk_free_rate: float = 0.0) -> pd.DataFra
     add("Financial", "Total transaction costs (fees)", float(trades["fees"].sum()), "BRL")
     add("Financial", "Total estimated slippage", float(trades["slippage_cost"].sum()), "BRL")
     add("Financial", "Net P&L (after execution costs)", final - initial, "BRL", "before income tax")
-    add("Financial", "Total return", (final - initial) / initial, "pct")
+    add("Financial", "Total return", (final - initial) / initial, "pct",
+        "on the initial capital; futures are margined, so this depends on the capital chosen")
+    annual, annual_note = annualized_return(initial, final, len(daily))
+    add("Financial", "Annualized return", annual, "pct", annual_note)
     add("Financial", "Average daily return", float(daily["return_pct"].mean()), "pct",
         f"mean over all {len(daily)} sessions in the period, including days without trades")
 
@@ -103,12 +149,18 @@ def summarize(result: BacktestResult, risk_free_rate: float = 0.0) -> pd.DataFra
     untradable = int((~daily["tradable"]).sum())
     add("Trading", "Sessions skipped (incomplete data)", untradable, "count",
         "no bar at/after the flatten time" if untradable else "")
-    add("Trading", "Completed trades", n_trades, "count")
+    add("Trading", "Completed trades", n_trades, "count", "a reversal closes one trade and opens "
+        "another")
+    fills = int((result.orders["status"] == "filled").sum())
+    add("Trading", "Executions (filled orders)", fills, "count",
+        "entries + exits; a reversal is one exit and one entry at the same open")
     if (trades["direction"] == "short").any():
         longs = trades[trades["direction"] == "long"]["net_pnl"]
         shorts = trades[trades["direction"] == "short"]["net_pnl"]
         add("Trading", "Long trades", len(longs), "count", f"net R$ {longs.sum():,.2f}")
         add("Trading", "Short trades", len(shorts), "count", f"net R$ {shorts.sum():,.2f}")
+        add("Trading", "Net P&L long", float(longs.sum()), "BRL", "after costs")
+        add("Trading", "Net P&L short", float(shorts.sum()), "BRL", "after costs")
     add("Trading", "Winning trades", len(wins), "count", "net P&L > 0")
     breakeven = n_trades - len(wins) - len(losses)
     add("Trading", "Losing trades", len(losses), "count",
@@ -120,7 +172,12 @@ def summarize(result: BacktestResult, risk_free_rate: float = 0.0) -> pd.DataFra
     add("Trading", "Average losing trade", float(losses.mean()) if len(losses) else None, "BRL",
         "" if len(losses) else "no losing trades")
     add("Trading", "Average net P&L per trade", float(net.mean()) if n_trades else None, "BRL",
-        "" if n_trades else none_if_empty)
+        "expectancy per trade, after costs" if n_trades else none_if_empty)
+    payoff_note = ("mean win / |mean loss|" if len(wins) and len(losses)
+                   else "needs winning and losing trades")
+    add("Trading", "Payoff ratio",
+        float(wins.mean() / -losses.mean()) if len(wins) and len(losses) else None, "ratio",
+        payoff_note)
     add("Trading", "Largest winning trade", float(wins.max()) if len(wins) else None, "BRL",
         "" if len(wins) else "no winning trades")
     add("Trading", "Largest losing trade", float(losses.min()) if len(losses) else None, "BRL",
@@ -128,13 +185,27 @@ def summarize(result: BacktestResult, risk_free_rate: float = 0.0) -> pd.DataFra
     pf, pf_note = _profit_factor(wins, losses, n_trades)
     add("Trading", "Profit factor", pf, "ratio", pf_note)
     add("Trading", "Average trade duration", trades["duration"].mean() if n_trades else None,
-        "duration", "" if n_trades else none_if_empty)
+        "duration", "entry fill to exit fill" if n_trades else none_if_empty)
+    if n_trades:
+        reasons = trades["exit_reason"].value_counts()
+        add("Trading", "Exits by reason", ", ".join(f"{k} {v}" for k, v in reasons.items()),
+            "text")
+    if cfg.stop_loss_points is not None or cfg.take_profit_points is not None:
+        add("Trading", "Ambiguous stop/target bars", int(trades["ambiguous_exit"].sum()), "count",
+            "stop and target both inside one bar: the stop was assumed (worst case)")
 
     dd_brl, dd_pct = max_drawdown(p["equity"], initial)
     add("Risk", "Maximum drawdown", dd_brl, "BRL", "peak-to-trough on bar-close equity")
     add("Risk", "Maximum drawdown (%)", dd_pct, "pct", "relative to the running peak")
     sharpe, sharpe_note = sharpe_ratio(daily["return_pct"], risk_free_rate)
     add("Risk", "Sharpe ratio", sharpe, "ratio", sharpe_note)
+    sortino, sortino_note = sortino_ratio(daily["return_pct"])
+    add("Risk", "Sortino ratio", sortino, "ratio", sortino_note)
+    calmar, calmar_note = calmar_ratio(annual, dd_pct)
+    add("Risk", "Calmar ratio", calmar, "ratio", calmar_note)
+    months = monthly_pnl(result)
+    add("Risk", "Profitable months", float((months > 0).mean()), "pct",
+        f"share of the {len(months)} months with data, months without trades included")
     active = daily[daily["trades"] > 0]
     add("Risk", "Profitable trading days",
         float((active["pnl"] > 0).mean()) if len(active) else None, "pct",
@@ -143,6 +214,47 @@ def summarize(result: BacktestResult, risk_free_rate: float = 0.0) -> pd.DataFra
     add("Risk", "Time in market", float(p["in_position"].mean()), "pct",
         "share of bars ending with an open position")
     return pd.DataFrame(rows)
+
+
+COMPACT_METRICS = {
+    "Net P&L (after execution costs)": "net_pnl",
+    "Gross P&L (before execution costs)": "gross_pnl",
+    "Total transaction costs (fees)": "fees",
+    "Total estimated slippage": "slippage",
+    "Total return": "total_return",
+    "Annualized return": "annual_return",
+    "Completed trades": "trades",
+    "Executions (filled orders)": "executions",
+    "Win rate": "win_rate",
+    "Profit factor": "profit_factor",
+    "Payoff ratio": "payoff",
+    "Average net P&L per trade": "expectancy",
+    "Average trade duration": "avg_duration_min",
+    "Net P&L long": "net_long",
+    "Net P&L short": "net_short",
+    "Ambiguous stop/target bars": "ambiguous_exits",
+    "Maximum drawdown": "max_drawdown",
+    "Maximum drawdown (%)": "max_drawdown_pct",
+    "Sharpe ratio": "sharpe",
+    "Sortino ratio": "sortino",
+    "Calmar ratio": "calmar",
+    "Profitable months": "profitable_months",
+    "Trading days (sessions)": "sessions",
+    "Time in market": "time_in_market",
+}
+
+
+def compact_metrics(result: BacktestResult, summary: pd.DataFrame | None = None) -> dict:
+    """The summary as one flat dict (for comparison tables); undefined values are None."""
+    summary = summarize(result) if summary is None else summary
+    values = dict(zip(summary["metric"], summary["value"], strict=True))
+    out = {key: values.get(metric) for metric, key in COMPACT_METRICS.items()}
+    if out["net_long"] is None and len(result.trades):  # long-only runs
+        out["net_long"] = float(result.trades["net_pnl"].sum())
+        out["net_short"] = 0.0
+    if out["avg_duration_min"] is not None:
+        out["avg_duration_min"] = pd.Timedelta(out["avg_duration_min"]).total_seconds() / 60
+    return out
 
 
 def _profit_factor(wins: pd.Series, losses: pd.Series, n_trades: int):

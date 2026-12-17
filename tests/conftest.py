@@ -3,6 +3,7 @@
 Default session: 2026-10-05 (B3 hours 10:00-17:00), 84 five-minute bars 10:00 -> 16:55.
 """
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -67,3 +68,65 @@ def step_up_session() -> pd.DataFrame:
     """Price 10.00 until 11:00, then 11.00 from the 11:05 bar onwards."""
     prices = [10.0 if i < bar_index("11:05") else 11.0 for i in range(84)]
     return make_session(opens=prices, closes=prices)
+
+
+WIN_BARS = 113  # 09:00 -> 18:20, five-minute bars (WIN session 09:00-18:25)
+
+
+def win_bars(day: str = DAY, closes=None, opens=None, highs=None, lows=None,
+             price: float = 100_000.0, n: int = WIN_BARS, minutes: int = 5) -> pd.DataFrame:
+    """SYNTHETIC WIN bars from 09:00 with official session bounds (as prepare_data adds).
+
+    ``closes``/``opens``/``highs``/``lows``: full lists or {"HH:MM": value}. By default
+    open = close = price; high/low wrap open and close exactly (no extra range).
+    """
+    from nexus_trade.data import add_session_bounds
+    from nexus_trade.market import b3_win_session_hours
+
+    idx = pd.date_range(f"{day} 09:00", periods=n, freq=f"{minutes}min", tz=TZ,
+                        name="timestamp")
+    columns = {}
+    for name, values in (("open", opens), ("close", closes)):
+        series = [price] * n
+        if isinstance(values, dict):
+            for hhmm, v in values.items():
+                series[bar_index(hhmm, "09:00", minutes)] = v
+        elif values is not None:
+            series = list(values)
+        columns[name] = series
+    df = pd.DataFrame(columns, index=idx)
+    df["high"] = df[["open", "close"]].max(axis=1)
+    df["low"] = df[["open", "close"]].min(axis=1)
+    for name, values in (("high", highs), ("low", lows)):
+        if isinstance(values, dict):
+            for hhmm, v in values.items():
+                df.iloc[bar_index(hhmm, "09:00", minutes), df.columns.get_loc(name)] = v
+        elif values is not None:
+            df[name] = list(values)
+    df["volume"] = 1000.0
+    df["session"] = idx.date
+    df = df[["open", "high", "low", "close", "volume", "session"]]
+    return add_session_bounds(df, b3_win_session_hours)
+
+
+def win_config(**overrides) -> BacktestConfig:
+    """One WIN contract, R$ 0.25 per contract and side, no slippage, 09:00-18:00 rules."""
+    from nexus_trade.market import WIN
+
+    params = {
+        "initial_capital": 10_000.0,
+        "costs": CostModel(fixed_per_order=0.0, proportional_bps=0.0, slippage_bps=0.0,
+                           per_unit=0.25),
+        "capital_allocation": 1.0, "instrument": WIN, "contracts": 1,
+        "entry_cutoff": "17:30", "flatten_time": "18:00",
+    }
+    params.update(overrides)
+    return BacktestConfig(**params)
+
+
+def targets_at(data: pd.DataFrame, events: dict[str, float], day: str = DAY) -> pd.DataFrame:
+    """``target`` frame: {"HH:MM": value} on ``day``, NaN (hold) elsewhere."""
+    target = pd.Series(np.nan, index=data.index)
+    for hhmm, value in events.items():
+        target.loc[pd.Timestamp(f"{day} {hhmm}", tz=TZ)] = value
+    return pd.DataFrame({"target": target, "signal": 0}, index=data.index)

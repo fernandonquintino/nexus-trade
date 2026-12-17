@@ -386,6 +386,7 @@ def prepare_data(raw: pd.DataFrame, schedule: Schedule = b3_session_hours):
     drop((minute < open_min) | (minute >= close_min), "outside_session")
 
     df["session"] = df.index.date
+    add_session_bounds(df, schedule)
     timeframe = infer_timeframe(df) if len(df) > 1 else None
     sessions = _session_table(df, schedule, timeframe)
     report = DataReport(
@@ -399,6 +400,22 @@ def prepare_data(raw: pd.DataFrame, schedule: Schedule = b3_session_hours):
         notes=notes,
     )
     return df, report
+
+
+def add_session_bounds(df: pd.DataFrame, schedule: Schedule = b3_session_hours) -> pd.DataFrame:
+    """Add ``session_open`` / ``session_close``: the official start and end of each bar's session
+    (tz-aware timestamps from ``schedule``). Strategies anchored to the open or the close
+    (opening range, opening gap) use them instead of the first or last bar present, which can
+    be missing. Modifies ``df`` in place and returns it."""
+    days = sorted(set(df["session"]))
+    bounds = {d: schedule(d) for d in days}
+    opens = {d: pd.Timestamp(datetime.combine(d, bounds[d][0])).tz_localize(TIMEZONE)
+             for d in days}
+    closes = {d: pd.Timestamp(datetime.combine(d, bounds[d][1])).tz_localize(TIMEZONE)
+              for d in days}
+    df["session_open"] = df["session"].map(opens)
+    df["session_close"] = df["session"].map(closes)
+    return df
 
 
 def _minutes(t: time) -> int:
@@ -535,5 +552,8 @@ def resample_ohlcv(data: pd.DataFrame, timeframe: str | pd.Timedelta) -> pd.Data
         parts.append(bars.dropna(subset=["open"]))
     out = pd.concat(parts)
     out["session"] = out.index.date
+    for column in ("session_open", "session_close"):
+        if column in data.columns:
+            out[column] = out["session"].map(data.groupby("session")[column].first())
     out.index.name = "timestamp"
     return out

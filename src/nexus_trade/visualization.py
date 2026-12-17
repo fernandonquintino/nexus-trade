@@ -5,6 +5,7 @@ Pure presentation: every number shown here is computed in ``backtest`` or ``metr
 
 import math
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -120,6 +121,27 @@ def plot_costs(result: BacktestResult) -> go.Figure:
 
 # --------------------------------------------------------------------------- prices
 
+# Indicator columns that are not on the price scale (never drawn on the price axis).
+NON_PRICE_COLUMNS = {"signal", "target", "rsi", "gap_points"}
+
+
+def price_overlays(indicators: pd.DataFrame) -> list[str]:
+    """Numeric indicator columns on the price scale (moving averages, bands, ranges)."""
+    return [c for c in indicators.columns
+            if c not in NON_PRICE_COLUMNS and pd.api.types.is_float_dtype(indicators[c])]
+
+
+def _signal_events(indicators: pd.DataFrame) -> pd.Series:
+    """+1 / -1 / 0 (exit) at bars where the strategy asked for something, else NaN."""
+    if "target" in indicators.columns:
+        events = indicators["target"].astype(float)
+    else:
+        events = indicators["signal"].astype(float).replace(0, np.nan)
+    for column in ("exit_long", "exit_short"):
+        if column in indicators.columns:
+            events = events.where(events.notna() | ~indicators[column], 0.0)
+    return events
+
 
 def plot_price(
     data: pd.DataFrame,
@@ -130,10 +152,12 @@ def plot_price(
     title: str | None = None,
 ) -> go.Figure:
     """Candlesticks + volume for sessions in [start, end] (default: the last session),
-    with indicator lines and entry/exit markers at the actual fill prices.
+    with indicator lines, the strategy's signals and the trades' fills.
 
-    Prices are in the data's own unit (BRL for stocks, index points for WIN). Long entries
-    are green up-triangles, short entries red down-triangles, exits black crosses."""
+    Prices are in the data's own unit (BRL for stocks, index points for WIN). Signals are small
+    hollow circles at the close of the bar that produced them; fills are drawn separately at
+    their actual time and price: long entries green up-triangles, short entries red
+    down-triangles, exits black crosses. An ``rsi`` column gets its own panel."""
     sessions = data["session"]
     start = pd.Timestamp(start).date() if start is not None else sessions.iloc[-1]
     end = pd.Timestamp(end).date() if end is not None else start
@@ -142,17 +166,34 @@ def plot_price(
     if bars.empty:
         raise ValueError(f"no bars between {start} and {end}")
 
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.78, 0.22],
-                        vertical_spacing=0.03)
+    has_rsi = indicators is not None and "rsi" in indicators.columns
+    rows = 3 if has_rsi else 2
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.03,
+                        row_heights=[0.62, 0.22, 0.16] if has_rsi else [0.78, 0.22])
     fig.add_trace(go.Candlestick(x=bars.index, open=bars["open"], high=bars["high"],
                                  low=bars["low"], close=bars["close"], name="Price",
                                  increasing_line_color=GREEN, decreasing_line_color=RED),
                   row=1, col=1)
     if indicators is not None:
-        lines = indicators.loc[window, [c for c in indicators.columns if c != "signal"]]
+        lines = indicators.loc[window, price_overlays(indicators)]
         for color, col in zip([BLUE, ORANGE, "#9467bd", "#8c564b"], lines.columns, strict=False):
             fig.add_trace(go.Scatter(x=lines.index, y=lines[col], name=col, mode="lines",
                                      line={"color": color, "width": 1.5}), row=1, col=1)
+        events = _signal_events(indicators.loc[window])
+        for value, name, color in ((1, "Signal long", GREEN), (-1, "Signal short", RED),
+                                   (0, "Signal exit", GREY)):
+            at = events.index[events == value]
+            if len(at):
+                fig.add_trace(go.Scatter(
+                    x=at, y=bars.loc[at, "close"], mode="markers", name=f"{name} (bar close)",
+                    marker={"symbol": "circle-open", "size": 9, "color": color,
+                            "line": {"width": 2}}), row=1, col=1)
+        if has_rsi:
+            fig.add_trace(go.Scatter(x=bars.index, y=indicators.loc[window, "rsi"], name="RSI",
+                                     line={"color": BLUE, "width": 1.5}), row=2, col=1)
+            for level in (30, 50, 70):
+                fig.add_hline(y=level, line_dash="dot", line_color=GREY, row=2, col=1)
+            fig.update_yaxes(title_text="RSI", range=[0, 100], row=2, col=1)
     if trades is not None and not trades.empty:
         t = trades[(trades["session"] >= start) & (trades["session"] <= end)]
         direction = t["direction"] if "direction" in t else pd.Series("long", index=t.index)
@@ -177,14 +218,63 @@ def plot_price(
                            "<br>%{customdata[2]}"),
         ), row=1, col=1)
     fig.add_trace(go.Bar(x=bars.index, y=bars["volume"], name="Volume", marker_color=GREY,
-                         showlegend=False), row=2, col=1)
+                         showlegend=False), row=rows, col=1)
     period = f"{start}" if start == end else f"{start} -> {end}"
     fig.update_layout(title=title or f"Price, indicators and trades ({period})",
                       xaxis_rangeslider_visible=False, **{**_LAYOUT, "height": 600})
     fig.update_yaxes(title_text="Price", row=1, col=1)
-    fig.update_yaxes(title_text="Volume", row=2, col=1)
+    fig.update_yaxes(title_text="Volume", row=rows, col=1)
     fig.update_xaxes(rangebreaks=_rangebreaks(bars.index))
-    fig.update_xaxes(title_text="Time (America/Sao_Paulo)", row=2, col=1)
+    fig.update_xaxes(title_text="Time (America/Sao_Paulo)", row=rows, col=1)
+    return fig
+
+
+# --------------------------------------------------------------------------- research
+
+DIVERGING_SCALE = [[0.0, "#ec4647"], [0.5, "#efefef"], [1.0, "#257de0"]]
+
+
+def plot_heatmap(values: pd.DataFrame, status: pd.DataFrame, title: str, value_label: str,
+                 xlabel: str = "long window (bars)", ylabel: str = "short window (bars)"
+                 ) -> go.Figure:
+    """Two-parameter heatmap (from ``research.heatmap_table``): diverging scale centred on
+    zero; skipped/invalid cells shown grey with their status; untested pairs blank."""
+    z = values.to_numpy(dtype=float)
+    limit = float(np.nanmax(np.abs(z))) if np.isfinite(z).any() else 1.0
+    text = np.where(status.isin(["ok", "ok_no_trades"]).to_numpy(),
+                    np.vectorize(lambda v: "" if np.isnan(v) else f"{v:,.2f}")(z),
+                    status.fillna("").to_numpy())
+    fig = go.Figure(go.Heatmap(
+        z=z, x=[f"{c:g}" for c in values.columns], y=[f"{r:g}" for r in values.index],
+        colorscale=DIVERGING_SCALE, zmin=-limit, zmax=limit, zmid=0, text=text,
+        texttemplate="%{text}", xgap=2, ygap=2, colorbar={"title": value_label},
+        hovertemplate=f"{ylabel} %{{y}}, {xlabel} %{{x}}<br>{value_label}: %{{z:,.2f}}"
+                      "<br>%{text}<extra></extra>"))
+    skipped = status.notna() & ~status.isin(["ok", "ok_no_trades"])
+    if skipped.to_numpy().any():
+        grey = np.where(skipped.to_numpy(), 1.0, np.nan)
+        fig.add_trace(go.Heatmap(z=grey, x=[f"{c:g}" for c in values.columns],
+                                 y=[f"{r:g}" for r in values.index], showscale=False,
+                                 colorscale=[[0, "#d9d9d9"], [1, "#d9d9d9"]], xgap=2, ygap=2,
+                                 text=text, texttemplate="%{text}", hoverinfo="skip"))
+    fig.update_layout(title=title, xaxis_title=xlabel, yaxis_title=ylabel,
+                      **{**_LAYOUT, "hovermode": "closest", "height": 480})
+    fig.update_xaxes(type="category")
+    fig.update_yaxes(type="category")
+    return fig
+
+
+def plot_equity_comparison(equity: dict[str, pd.Series], colors: dict[str, str] | None = None,
+                           title: str = "Equity at session close") -> go.Figure:
+    """Several strategies' session-close equity on one axis (same capital and costs)."""
+    fig = go.Figure()
+    for name, series in equity.items():
+        fig.add_trace(go.Scatter(x=[str(d) for d in series.index], y=series, name=name,
+                                 line={"width": 1.6, **({"color": colors[name]}
+                                                        if colors and name in colors else {})},
+                                 hovertemplate=BRL_HOVER))
+    fig.update_layout(title=title, xaxis_title="Session", yaxis_title="Equity (BRL)",
+                      **_LAYOUT)
     return fig
 
 
