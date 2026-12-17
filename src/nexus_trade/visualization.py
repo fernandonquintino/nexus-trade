@@ -130,7 +130,10 @@ def plot_price(
     title: str | None = None,
 ) -> go.Figure:
     """Candlesticks + volume for sessions in [start, end] (default: the last session),
-    with indicator lines and buy/sell markers at the actual fill prices."""
+    with indicator lines and entry/exit markers at the actual fill prices.
+
+    Prices are in the data's own unit (BRL for stocks, index points for WIN). Long entries
+    are green up-triangles, short entries red down-triangles, exits black crosses."""
     sessions = data["session"]
     start = pd.Timestamp(start).date() if start is not None else sessions.iloc[-1]
     end = pd.Timestamp(end).date() if end is not None else start
@@ -152,18 +155,25 @@ def plot_price(
                                      line={"color": color, "width": 1.5}), row=1, col=1)
     if trades is not None and not trades.empty:
         t = trades[(trades["session"] >= start) & (trades["session"] <= end)]
+        direction = t["direction"] if "direction" in t else pd.Series("long", index=t.index)
+        for name, symbol, color in (("long", "triangle-up", GREEN),
+                                    ("short", "triangle-down", RED)):
+            e = t[direction == name]
+            if e.empty:
+                continue
+            fig.add_trace(go.Scatter(
+                x=e["entry_time"], y=e["entry_price"], mode="markers",
+                name=f"Entry {name} (fill)",
+                marker={"symbol": symbol, "size": 12, "color": color,
+                        "line": {"color": "black", "width": 1}},
+                customdata=e[["quantity"]],
+                hovertemplate=f"Entry {name} %{{customdata[0]}} @ %{{y:,.2f}}",
+            ), row=1, col=1)
         fig.add_trace(go.Scatter(
-            x=t["entry_time"], y=t["entry_price"], mode="markers", name="Buy (fill)",
-            marker={"symbol": "triangle-up", "size": 12, "color": GREEN,
-                    "line": {"color": "black", "width": 1}},
-            customdata=t[["quantity"]], hovertemplate="Buy %{customdata[0]} @ R$ %{y:.2f}",
-        ), row=1, col=1)
-        fig.add_trace(go.Scatter(
-            x=t["exit_time"], y=t["exit_price"], mode="markers", name="Sell (fill)",
-            marker={"symbol": "triangle-down", "size": 12, "color": RED,
-                    "line": {"color": "black", "width": 1}},
+            x=t["exit_time"], y=t["exit_price"], mode="markers", name="Exit (fill)",
+            marker={"symbol": "x", "size": 10, "color": "black"},
             customdata=t[["quantity", "net_pnl", "exit_reason"]],
-            hovertemplate=("Sell %{customdata[0]} @ R$ %{y:.2f}<br>net R$ %{customdata[1]:,.2f}"
+            hovertemplate=("Exit %{customdata[0]} @ %{y:,.2f}<br>net R$ %{customdata[1]:,.2f}"
                            "<br>%{customdata[2]}"),
         ), row=1, col=1)
     fig.add_trace(go.Bar(x=bars.index, y=bars["volume"], name="Volume", marker_color=GREY,
@@ -171,7 +181,7 @@ def plot_price(
     period = f"{start}" if start == end else f"{start} -> {end}"
     fig.update_layout(title=title or f"Price, indicators and trades ({period})",
                       xaxis_rangeslider_visible=False, **{**_LAYOUT, "height": 600})
-    fig.update_yaxes(title_text="Price (BRL)", row=1, col=1)
+    fig.update_yaxes(title_text="Price", row=1, col=1)
     fig.update_yaxes(title_text="Volume", row=2, col=1)
     fig.update_xaxes(rangebreaks=_rangebreaks(bars.index))
     fig.update_xaxes(title_text="Time (America/Sao_Paulo)", row=2, col=1)
@@ -216,7 +226,8 @@ def summary_table(summary: pd.DataFrame) -> pd.DataFrame:
 
 def trades_table(trades: pd.DataFrame) -> pd.DataFrame:
     """Completed trades with rounded numbers and return in percent."""
-    cols = ["entry_time", "exit_time", "quantity", "entry_price", "exit_price", "gross_pnl",
+    cols = ["direction", "entry_time", "exit_time", "quantity", "entry_price", "exit_price",
+            "gross_pnl",
             "fees", "slippage_cost", "net_pnl", "return_pct", "duration", "exit_reason"]
     table = trades[cols].copy()
     table["entry_time"] = table["entry_time"].dt.strftime("%Y-%m-%d %H:%M")

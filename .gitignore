@@ -142,4 +142,6 @@ data/historical/*
 !data/historical/.gitkeep
 *.parquet
 *.feather
-outputs/
+# Generated files: only the strategy reports (Markdown + PNG, no price data) are versioned.
+outputs/*
+!outputs/reports/

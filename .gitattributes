@@ -1,0 +1,4 @@
+# Notebooks keep their outputs locally; nbstripout removes them from commits, because the
+# charts embed provider price data (not redistributable). Setup: `nbstripout --install`.
+*.ipynb filter=nbstripout
+*.ipynb diff=ipynb

@@ -1,6 +1,7 @@
 """MetaTrader 5 as a market-data source (e.g. Clear Corretora) - READ-ONLY prototype.
 
-Status: prototype, NOT yet validated against a live Clear terminal (see README).
+Status: validated against a live Clear terminal (demo server) on 2026-12-17 for PETR4 and the
+WIN mini-index continuous series; see README.
 
 How it works: the official ``MetaTrader5`` package (Windows only) talks over local IPC to a
 MetaTrader 5 terminal that is installed, running and logged in to the broker on the same
@@ -13,8 +14,9 @@ never receives or stores credentials.
 
 Timestamps: the MetaQuotes docs describe bar times as UTC, but MT5 servers commonly encode
 their own clock (seconds since 1970 of the server's wall-clock time). B3 brokers are expected to
-run on Brasilia time, hence the default ``server_tz="America/Sao_Paulo"``. Every load checks
-that sessions start near 10:00 and refuses shifted data instead of caching it.
+run on Brasilia time, hence the default ``server_tz="America/Sao_Paulo"`` (confirmed for Clear).
+Every load checks that sessions start near the official open of the instrument's schedule
+(10:00 for stocks, 09:00 for WIN) and refuses shifted data instead of caching it.
 """
 
 from datetime import UTC, datetime, time, timedelta
@@ -26,12 +28,13 @@ import pandas as pd
 from nexus_trade.data import (
     DEFAULT_CACHE_DIR,
     OHLCV,
+    Schedule,
     _empty_ohlcv,
     _merge_into_cache,
     _to_date,
     _today,
 )
-from nexus_trade.market import TIMEZONE
+from nexus_trade.market import TIMEZONE, b3_session_hours
 
 MT5_TIMEFRAMES = {
     "1m": "TIMEFRAME_M1", "2m": "TIMEFRAME_M2", "5m": "TIMEFRAME_M5", "15m": "TIMEFRAME_M15",
@@ -40,7 +43,6 @@ MT5_TIMEFRAMES = {
 _ACCOUNT_TRADE_MODES = {0: "demo", 1: "contest", 2: "real"}
 _MARGIN_MODES = {0: "retail netting", 1: "exchange", 2: "retail hedging"}
 _HISTORY_PROBE_MAX_BARS = 2_000_000
-_SESSION_OPEN_MINUTE = 10 * 60  # B3 cash equities open at 10:00
 
 _SETUP_HELP = (
     "MetaTrader 5 is not available. Requirements: Windows; `pip install MetaTrader5`; the MT5 "
@@ -100,15 +102,18 @@ def rates_to_frame(rates, server_tz: str = TIMEZONE, volume: str = "real") -> pd
     return out[OHLCV].sort_index()
 
 
-def session_shift_hours(bars: pd.DataFrame) -> int:
-    """Whole hours by which sessions appear shifted from the 10:00 B3 open (0 = aligned).
+def session_shift_hours(bars: pd.DataFrame, schedule: Schedule = b3_session_hours) -> int:
+    """Whole hours by which sessions appear shifted from the official open (0 = aligned).
 
-    Uses the most common first-bar time across days, so a few late openings do not matter.
+    Compares the most common first-bar time across days with the schedule's most common
+    opening time, so a few late openings do not matter.
     """
     if bars.empty:
         return 0
+    days = sorted(set(bars.index.date))
     first = bars.groupby(bars.index.date).apply(lambda d: d.index[0].hour * 60 + d.index[0].minute)
-    return int(round((first.mode().iloc[0] - _SESSION_OPEN_MINUTE) / 60))
+    opens = pd.Series([schedule(d)[0].hour * 60 + schedule(d)[0].minute for d in days])
+    return int(round((first.mode().iloc[0] - opens.mode().iloc[0]) / 60))
 
 
 def load_mt5(
@@ -120,8 +125,13 @@ def load_mt5(
     server_tz: str = TIMEZONE,
     volume: str = "real",
     terminal_path: str | None = None,
+    schedule: Schedule = b3_session_hours,
 ) -> pd.DataFrame:
     """Raw bars for sessions in [start, end] from a local MT5 terminal, cached as Parquet.
+
+    ``schedule`` gives the official session hours used to check timestamp alignment: the
+    default is B3 cash equities; pass ``market.WIN.schedule`` for WIN futures. Use the same
+    schedule in ``prepare_data``.
 
     Bars fetched from the terminal are merged into ``data/historical/mt5/`` (new bars win on
     overlap). If the terminal is unavailable, the cache is used when it holds data. The
@@ -138,11 +148,13 @@ def load_mt5(
     cached = pd.read_parquet(path) if path.exists() else _empty_ohlcv()
     notes = ["MetaTrader 5 data: history depth depends on the broker server and on the "
              "terminal's 'Max bars in chart' setting.",
-             "Broker MT5 history can be dividend-adjusted (Clear's is): bars before the latest "
-             "ex-date are scaled below the prices actually traded, and the scale changes at each "
-             "new ex-date. Intraday % returns are unaffected; lot sizing and fixed BRL costs are."]
+             "Stock history on broker MT5 servers can be dividend-adjusted (Clear's is): bars "
+             "before the latest ex-date are scaled below the prices actually traded, and the scale "
+             "changes at each new ex-date. Intraday % returns are unaffected; lot sizing and fixed "
+             "BRL costs are. Futures series such as WIN$N are unadjusted."]
     try:
-        fresh, fetch_notes = _fetch(symbol, start, end, timeframe, server_tz, volume, terminal_path)
+        fresh, fetch_notes = _fetch(symbol, start, end, timeframe, server_tz, volume,
+                                    terminal_path, schedule)
         notes += fetch_notes
         cached = _merge_into_cache(cached, fresh, path)
     except MT5Unavailable as exc:
@@ -158,7 +170,7 @@ def load_mt5(
     return out
 
 
-def _fetch(symbol, start, end, timeframe, server_tz, volume, terminal_path):
+def _fetch(symbol, start, end, timeframe, server_tz, volume, terminal_path, schedule):
     mt5 = _connect(terminal_path)
     try:
         if not mt5.symbol_select(symbol, True):
@@ -177,12 +189,13 @@ def _fetch(symbol, start, end, timeframe, server_tz, volume, terminal_path):
 
     bars = rates_to_frame(rates, server_tz, volume)
     bars = bars[np.array(bars.index.date) < _today()]
-    shift = session_shift_hours(bars)
+    shift = session_shift_hours(bars, schedule)
     if shift:
         suggestion = {3: "UTC", -3: TIMEZONE}.get(shift, "the server's timezone")
         raise ValueError(
-            f"MT5 bars appear shifted by {shift:+d} h relative to the 10:00 B3 open with "
-            f"server_tz={server_tz!r}. Not caching. Try server_tz={suggestion!r}."
+            f"MT5 bars appear shifted by {shift:+d} h relative to the official open with "
+            f"server_tz={server_tz!r}. Not caching. Try server_tz={suggestion!r}, or check that "
+            f"the schedule matches the instrument (stocks open at 10:00, WIN at 09:00)."
         )
     notes = [f"Fetched {len(bars):,} bars from the MT5 terminal "
              f"(server_tz={server_tz!r}, volume={volume!r})."]
@@ -241,3 +254,43 @@ def mt5_diagnostics(symbol: str = "PETR4", terminal_path: str | None = None,
         return lines
     finally:
         mt5.shutdown()
+
+
+def continuous_roll_sessions(
+    start, end, unadjusted: str = "WIN$N", additive: str = "WIN$D",
+    server_tz: str = TIMEZONE, terminal_path: str | None = None,
+) -> pd.DataFrame:
+    """Sessions on which a continuous futures series switches contract (rolls).
+
+    Compares the broker's unadjusted series (e.g. ``WIN$N``) with its additively adjusted twin
+    (``WIN$D``) on daily bars: their difference is constant between rolls and changes on the
+    first session of a new contract. Returns one row per roll with the session and the price
+    jump in points (adjusted minus unadjusted, before and after). Read-only.
+    """
+    start, end = _to_date(start), _to_date(end)
+    mt5 = _connect(terminal_path)
+    try:
+        frames = {}
+        for name in (unadjusted, additive):
+            if not mt5.symbol_select(name, True):
+                raise ValueError(f"Symbol {name!r} is not available: {mt5.last_error()}")
+            rates = mt5.copy_rates_range(
+                name, mt5.TIMEFRAME_D1,
+                datetime.combine(start - timedelta(days=10), time(0), tzinfo=UTC),
+                datetime.combine(end + timedelta(days=1), time(23, 59), tzinfo=UTC))
+            if rates is None or len(rates) == 0:
+                raise RuntimeError(f"no daily bars for {name}: {mt5.last_error()}")
+            frames[name] = pd.Series(rates["close"], index=pd.to_datetime(rates["time"],
+                                                                         unit="s").date)
+    finally:
+        mt5.shutdown()
+    offset = (frames[additive] - frames[unadjusted]).dropna()
+    change = offset.diff()
+    rolls = change[change.abs() > 0].index
+    table = pd.DataFrame({
+        "session": rolls,
+        "offset_before": [offset.shift(1)[d] for d in rolls],
+        "offset_after": [offset[d] for d in rolls],
+    })
+    table = table[(table["session"] >= start) & (table["session"] <= end)]
+    return table.reset_index(drop=True)
