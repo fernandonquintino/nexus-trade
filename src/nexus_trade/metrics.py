@@ -104,6 +104,11 @@ def summarize(result: BacktestResult, risk_free_rate: float = 0.0) -> pd.DataFra
     add("Trading", "Sessions skipped (incomplete data)", untradable, "count",
         "no bar at/after the flatten time" if untradable else "")
     add("Trading", "Completed trades", n_trades, "count")
+    if (trades["direction"] == "short").any():
+        longs = trades[trades["direction"] == "long"]["net_pnl"]
+        shorts = trades[trades["direction"] == "short"]["net_pnl"]
+        add("Trading", "Long trades", len(longs), "count", f"net R$ {longs.sum():,.2f}")
+        add("Trading", "Short trades", len(shorts), "count", f"net R$ {shorts.sum():,.2f}")
     add("Trading", "Winning trades", len(wins), "count", "net P&L > 0")
     breakeven = n_trades - len(wins) - len(losses)
     add("Trading", "Losing trades", len(losses), "count",

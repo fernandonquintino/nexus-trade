@@ -4,7 +4,10 @@ A strategy is a plain function ``strategy(data, **params) -> DataFrame`` that:
 
 * receives clean OHLCV bars (see ``nexus_trade.data``),
 * returns a DataFrame on the same index with any indicator columns (used for charts)
-  and an integer ``signal`` column: ``1`` = enter long, ``-1`` = exit long, ``0`` = nothing,
+  and an integer ``signal`` column: ``1`` = go long, ``-1`` = go short where the instrument
+  allows it (e.g. WIN futures) or exit long otherwise (cash equities), ``0`` = nothing.
+  A strategy may instead return a ``target`` column (+1 long, -1 short, 0 flat, NaN = keep)
+  to express "exit to flat" explicitly; the engine then ignores ``signal``.
 * uses, for the value at bar *t*, only information available at the close of bar *t*.
 
 Strategies know nothing about orders, sizing, costs or capital: the backtesting engine
@@ -23,13 +26,19 @@ Strategy = Callable[..., pd.DataFrame]
 
 
 def moving_average_crossover(
-    data: pd.DataFrame, short_window: int = 9, long_window: int = 21
+    data: pd.DataFrame, short_window: int = 9, long_window: int = 21,
+    reset_each_session: bool = False,
 ) -> pd.DataFrame:
-    """Enter when the short SMA crosses above the long SMA; exit when it crosses below.
+    """Signal +1 when the short SMA crosses above the long SMA, -1 when it crosses below.
 
-    SMAs are computed over consecutive bars of the series, across session boundaries,
-    so bars before the backtest start can warm them up. A cross requires both averages
-    to be defined at bars t-1 and t.
+    On a long-only instrument that means enter / exit long; on WIN it means go long / go
+    short (a reversal when a position is open).
+
+    By default SMAs run over consecutive bars across session boundaries, so bars before the
+    backtest start can warm them up. ``reset_each_session=True`` restarts them every session
+    (the first ``long_window`` bars of each day give no signal): use it when prices jump
+    between sessions, e.g. at futures contract rolls in a continuous series.
+    A cross requires both averages to be defined at bars t-1 and t, in the same window.
     """
     if not (isinstance(short_window, int) and isinstance(long_window, int)):
         raise TypeError("short_window and long_window must be integers")
@@ -37,8 +46,14 @@ def moving_average_crossover(
         raise ValueError("require 1 <= short_window < long_window")
 
     close = data["close"]
-    sma_short = close.rolling(short_window, min_periods=short_window).mean()
-    sma_long = close.rolling(long_window, min_periods=long_window).mean()
+    if reset_each_session:
+        groups = close.groupby(data["session"].to_numpy() if "session" in data
+                               else close.index.date)
+        sma_short = groups.transform(lambda x: x.rolling(short_window).mean())
+        sma_long = groups.transform(lambda x: x.rolling(long_window).mean())
+    else:
+        sma_short = close.rolling(short_window, min_periods=short_window).mean()
+        sma_long = close.rolling(long_window, min_periods=long_window).mean()
 
     above = sma_short > sma_long
     valid = sma_short.notna() & sma_long.notna()
@@ -83,6 +98,8 @@ def run_strategy(strategy: str | Strategy, data: pd.DataFrame, params: dict) -> 
         raise ValueError("strategy output must use the same index as the input data")
     if not out["signal"].isin([-1, 0, 1]).all():
         raise ValueError("signal values must be -1, 0 or 1")
+    if "target" in out.columns and not out["target"].dropna().isin([-1, 0, 1]).all():
+        raise ValueError("target values must be -1, 0, 1 or NaN")
     return out
 
 

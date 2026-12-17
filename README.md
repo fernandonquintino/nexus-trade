@@ -6,7 +6,11 @@ A project dedicated to trading strategy research, backtesting, statistical analy
 
 Build a reliable environment for researching and evaluating trading strategies, starting with the Brazilian market (B3). Later phases may add statistical analysis and machine learning.
 
-**Current phase (1):** a small, transparent intraday backtesting framework for B3 cash equities. It is long-only, holds one position at a time and is flat every night. It's driven from a Jupyter notebook. The priority is correctness and transparency, not finding a profitable strategy.
+**Current state:** a small, transparent intraday backtesting framework for B3, driven from Jupyter notebooks. It holds one position at a time and is flat every night. The priority is correctness and transparency, not finding a profitable strategy.
+
+- **Phase 1:** B3 cash equities, long-only (`01_basic_backtest.ipynb`).
+- **MetaTrader 5 evaluation:** Clear's MT5 feed as a data source (`02_mt5_evaluation.ipynb`).
+- **WIN futures:** day trade on the mini Ibovespa future, long and short, from Clear's MT5 data (`03_win_futures_backtest.ipynb`).
 
 ## Project structure
 
@@ -15,12 +19,13 @@ nexus_trade/
 ├── data/historical/          # downloaded/imported market data (local cache, NOT committed)
 ├── notebooks/
 │   ├── 01_basic_backtest.ipynb   # main interface: configure, run, inspect
-│   └── 02_mt5_evaluation.ipynb   # MetaTrader 5 (Clear) data evaluation, needs a live terminal
+│   ├── 02_mt5_evaluation.ipynb   # MetaTrader 5 (Clear) data evaluation, needs a live terminal
+│   └── 03_win_futures_backtest.ipynb  # WIN mini-index day trade, long/short, MT5 data
 ├── outputs/                  # executed notebooks and other generated files (NOT committed)
 ├── src/nexus_trade/
-│   ├── market.py             # B3 facts: session hours, lot size, fee references (with sources)
+│   ├── market.py             # B3 facts and instrument specs (stocks, WIN), with sources
 │   ├── data.py               # Yahoo download + cache, CSV/Parquet import, validation, resampling
-│   ├── mt5.py                # MetaTrader 5 terminal loader + diagnostics (read-only prototype)
+│   ├── mt5.py                # MetaTrader 5 loader, diagnostics, futures roll detection (read-only)
 │   ├── strategies.py         # strategy functions, registry, look-ahead check
 │   ├── backtest.py           # bar-by-bar execution engine (costs, sizing, session rules)
 │   ├── metrics.py            # performance summary, daily performance, drawdown
@@ -155,6 +160,46 @@ Loader behavior:
 - `server_tz` (default America/Sao_Paulo, since B3 servers are expected to run on Brasilia time) states how bar times are read. Loads whose sessions appear shifted from the 10:00 open are refused, not cached, and the error suggests the fix.
 - `volume="real"` (shares traded) is the default. The loader refuses data without real volume rather than silently using tick counts.
 
+### WIN mini Ibovespa futures via Clear MT5
+
+**Why WIN:** the goal is to evaluate day-trade strategies, and WIN is B3's most traded day-trade contract. It pays no dividends, so there is no dividend adjustment problem.
+
+**Contract facts** (`nexus_trade.market`, each with its source):
+
+| Item | Value | Status |
+|---|---|---|
+| Point value | R$ 0.20 per index point per contract | **Verified:** [B3 product page](https://b3.com.br/pt_br/produtos-e-servicos/negociacao/renda-variavel/futuro-mini-de-ibovespa.htm) and Clear's MT5 spec (WING27: tick 5, tick value R$ 1.00), 2026-12-17 |
+| Tick / lot | 5 points (R$ 1.00) / 1 contract | **Verified:** same sources |
+| Expiry | Even months, on the Wednesday closest to the 15th (WING27: 2027-02-17) | **Verified:** B3 page and the MT5 spec |
+| Session | 09:00-18:25 | **Verified for 2026:** B3 circulars OC 005/2026-PRE and OC 055/2026-VNC. In 2022-2023 the session was 09:00-17:55 while US DST was in effect; this is derived from the bars, not from B3 documents. |
+| B3 day-trade fee | R$ 0.25 per contract per side (lowest volume tiers) | **Derived:** R$ 1.97 tarifa única x contract factor 0.2 = R$ 0.39, minus the 35% day-trade reduction. Inputs come from the [B3 fee page](https://www.b3.com.br/pt_br/produtos-e-servicos/tarifas/listados-a-vista-e-derivativos/renda-variavel/tarifas-de-ibovespa-e-indice-brasil-50/futuros-e-estruturadas/); the steps follow its [calculation rules](https://www.b3.com.br/pt_br/produtos-e-servicos/tarifas/regras-de-calculo-para-derivativos-de-indices-moedas-commodities-e-divida-soberana/), whose formulas are images. The settlement fee applies only at expiry. |
+| Clear brokerage | R$ 0.00 | **Unverified:** third-party reports only; Clear's pages refuse automated access. |
+| Slippage | 2.5 points per side by default | **Estimated:** on 2026-12-17 the WING27 bid/ask spread was 1 tick (5 points) 95.4% of the time and at most 2 ticks 99.6% of the time (1.4M quotes). A market order pays about half a tick versus a traded open. Notebook 03 also runs 0-10 points. |
+| Day-trade margin | R$ 155 per contract | **Assumption:** quoted at R$ 100 (Clear e-book, undated) to R$ 155 (B3 article). It depends on the broker. |
+
+**Continuous series in Clear's terminal.** The suffixes were checked by comparing the series across the 2026-12-16 roll:
+
+| Symbol | Contract switch | Adjustment |
+|---|---|---|
+| `WIN$N` | by liquidity | **none** (description "Sem Ajustes"); used by default |
+| `WIN$D` | by liquidity | additive: earlier contracts shifted by the roll gap in points (+2,970 before 2026-12-16) |
+| `WIN$` | by liquidity | proportional (x1.01825 before 2026-12-16) |
+| `WIN@N`, `WIN@D`, `WIN@` | by expiry date | as above |
+
+The terminal holds about 5 years of 1m and 5m bars, back to 2021-12-17 (693k 1m bars), with real volume in contracts. Individual contracts (`WING27`, ...) are also listed.
+
+**Contract rolls.** `continuous_roll_sessions()` finds the sessions where `WIN$N` switches contract, by watching the `WIN$D - WIN$N` difference change. In 2026: Feb 18, Apr 15, Jun 17, Aug 12, Oct 14 and Dec 16. Positions are flat overnight, so trades never cross a roll. Indicators that carry over between sessions would see the jump, so the WIN notebook uses `reset_each_session=True`.
+
+**Usage:**
+
+```python
+from nexus_trade import WIN, load_mt5, prepare_data
+raw = load_mt5("WIN$N", "2026-06-01", "2026-12-16", timeframe="5m", schedule=WIN.schedule)
+data, report = prepare_data(raw, schedule=WIN.schedule)
+```
+
+Then configure `BacktestConfig(instrument=WIN, contracts=1, costs=CostModel(0, 0, 0, per_unit=0.25, slippage_points=2.5), ...)`. Notebook 03 does all of this.
+
 ### Validation performed by `prepare_data`
 
 Validation runs these steps and never fills or fabricates data:
@@ -182,7 +227,8 @@ def breakout(data, window=12):
 
 Rules:
 
-- Return a DataFrame on the same index, containing a `signal` column with values `1` (enter long), `-1` (exit long) or `0`. Other columns are treated as indicators and plotted on the price chart.
+- Return a DataFrame on the same index, containing a `signal` column with values `1` (go long), `-1` or `0` (nothing). On long-only instruments (stocks), `-1` means exit long. On instruments that allow shorts (WIN), `-1` means go short, reversing an open long. Other columns are treated as indicators and plotted on the price chart.
+- To go flat without reversing on WIN, return a `target` column instead: `1` long, `-1` short, `0` flat, NaN keep the current position. The engine then ignores `signal`.
 - The value at bar *t* may only use data up to the close of bar *t*.
 - Do not handle orders, quantities, costs or capital; the engine does that.
 
@@ -190,7 +236,7 @@ Use it in the notebook with `STRATEGY = breakout` and `STRATEGY_PARAMS = {"windo
 
 ## Backtesting and execution assumptions
 
-- **One asset, long-only, at most one open position, market orders, no leverage, no overnight positions.**
+- **One asset, at most one open position, market orders, no overnight positions.** Stocks: long-only, paid in full, no leverage. WIN: long or short, a fixed number of contracts backed by margin.
 - **No look-ahead:** the signal of bar *t* is read at the close of *t*; the order fills at the **open of the next bar**. Bars before `START_DATE` only warm up indicators (no orders).
 - **Entries** fill only if the next bar:
   - belongs to the same session;
@@ -199,18 +245,22 @@ Use it in the notebook with `STRATEGY = breakout` and `STRATEGY_PARAMS = {"windo
 
   Otherwise the order is cancelled and logged with the reason. Signals never carry over to the next session.
 - **Exits** fill at the open of the next available bar of the same session.
+- **Reversals** (WIN): a target opposite to the open position exits and enters at the same next-bar open. If the entry is not allowed (cutoff, missing candle, margin), the exit still happens.
 - **Mandatory liquidation:** open positions are sold at the open of the first bar at or after `FLATTEN_TIME` (default 16:45). This rule is fixed in advance and does not depend on hindsight.
 - **Incomplete sessions:** a session is traded only if its data contains a bar at or after `FLATTEN_TIME`, so a liquidation price exists. Holding a position at the end of a session is treated as an engine error.
 - **Sizing:**
   - The quantity is the largest multiple of `LOT_SIZE` whose cost, including fees and slippage, fits in `CAPITAL_ALLOCATION` × cash, estimated at the signal bar's close.
   - At the fill, the quantity is reduced if the actual cost exceeds the available cash, or the order is cancelled if not even one lot fits.
   - Cash never goes negative.
+  - WIN: `CONTRACTS` per trade (default 1), reduced to what `margin_per_unit` × contracts allows within `CAPITAL_ALLOCATION` × equity, or cancelled.
 - **Costs**, charged on entry and exit:
   - fixed BRL per order;
-  - proportional bps of traded value;
-  - slippage in bps against you (buy above / sell below the bar open).
+  - proportional bps of traded value (stocks);
+  - BRL per share or contract (`per_unit`, WIN fees);
+  - slippage against you (buy above / sell below the bar open): in bps (stocks) or in points (`slippage_points`, WIN).
 - **Accounting:**
-  - Equity = cash + quantity × close, marked to market at each bar close.
+  - Stocks: equity = cash + quantity × close, marked to market at each bar close.
+  - WIN: cash moves only by realized P&L and fees (no notional changes hands). Equity = cash + direction × contracts × (close − entry) × R$ 0.20.
   - Gross P&L is computed at raw bar-open prices.
   - Net P&L = gross − fees − slippage.
   - All results are **before income tax**.
@@ -252,7 +302,8 @@ The suite uses deterministic **synthetic** data with hand-computed expectations.
 - next-bar execution (no look-ahead), the strategy causality check, intraday liquidation and the entry cutoff;
 - insufficient capital, incomplete sessions and missing candles, signals not carried overnight, the warm-up period, and runs with no trades;
 - drawdown calculation, undefined metrics, and data validation and import;
-- the MetaTrader 5 loader against a fake terminal: timestamp conventions, real vs tick volume, caching and offline fallback, refusal of shifted data, diagnostics privacy, and the Yahoo/MT5 comparison.
+- the MetaTrader 5 loader against a fake terminal: timestamp conventions, real vs tick volume, caching and offline fallback, refusal of shifted data, diagnostics privacy, and the Yahoo/MT5 comparison;
+- WIN futures: point value, per-contract fees, slippage in points, short trades, reversals, margin limits (including a reversal without margin, which still exits), cash and equity reconciliation on random long/short trading, per-session indicator reset, the WIN schedule, and roll detection.
 
 ## Known limitations
 
@@ -262,9 +313,10 @@ The suite uses deterministic **synthetic** data with hand-computed expectations.
   - covers only a short history (accumulated locally through the cache);
   - is missing the last session hour since 2026-11-03;
   - has occasional missing or zero-volume bars.
-- The MetaTrader 5 loader is a prototype tested only against a simulated terminal. Validate it with notebook 02 before relying on it.
+- MetaTrader 5 data was validated on Clear's demo server only. Stock prices there are dividend-adjusted (see above); WIN$N is unadjusted.
+- WIN: fees use the lowest B3 volume tiers; margin is an assumption; Clear's automatic close-out times and order-book depth are not modelled.
 - No B3 holiday calendar: weekdays without data are reported, not classified. Exceptional sessions (e.g. Ash Wednesday's late opening) are not modelled; they show up as late starts in the data report.
 - The B3 session-hours rule is verified for 2026; older data may follow other schedules.
-- Indicators span session boundaries, including the overnight gap and, for Yahoo, the missing last hour.
+- By default indicators span session boundaries, including the overnight gap and, for Yahoo, the missing last hour. `moving_average_crossover(reset_each_session=True)` restarts them every session (used for WIN, whose continuous series jumps at contract rolls).
 - Fees use one proportional tier and ignore monthly volume discounts. Brokerage, platform fees and taxes are not modelled.
-- A single asset, long-only. Short selling, futures (e.g. WIN/WDO), leverage, multiple assets, optimization and live trading are out of scope for this phase.
+- A single asset at a time. Stock short selling, other futures (e.g. WDO), multiple assets, optimization and live trading are out of scope.
