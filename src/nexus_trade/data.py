@@ -206,8 +206,8 @@ def _merge_into_cache(cached: pd.DataFrame, fresh: pd.DataFrame, path: Path) -> 
             revision = (cached.loc[overlap, "close"] / fresh.loc[overlap, "close"] - 1).abs()
             if revision.median() > 0.001:
                 warnings.warn(
-                    f"Yahoo revised previously cached prices (median change "
-                    f"{revision.median():.2%}) - possibly a split/corporate-action adjustment. "
+                    f"The source revised previously cached prices (median change "
+                    f"{revision.median():.2%}) - possibly a dividend/split adjustment. "
                     f"The cache now mixes price bases; delete {path} to rebuild it.",
                     stacklevel=3,
                 )

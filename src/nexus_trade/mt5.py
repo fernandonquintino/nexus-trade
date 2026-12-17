@@ -7,8 +7,9 @@ MetaTrader 5 terminal that is installed, running and logged in to the broker on 
 machine. There is no web API: no terminal, no data.
 
 Safety: this module only reads data. It never calls ``order_send`` or any other trading
-function. Log in through the terminal itself (Clear: server "CLEAR PRD"); this module never
-receives or stores credentials.
+function. Log in through the terminal itself (Clear: "ClearInvestimentos-CLEAR" for real accounts,
+"ClearInvestimentos-DEMO" for demo accounts); this module
+never receives or stores credentials.
 
 Timestamps: the MetaQuotes docs describe bar times as UTC, but MT5 servers commonly encode
 their own clock (seconds since 1970 of the server's wall-clock time). B3 brokers are expected to
@@ -43,8 +44,11 @@ _SESSION_OPEN_MINUTE = 10 * 60  # B3 cash equities open at 10:00
 
 _SETUP_HELP = (
     "MetaTrader 5 is not available. Requirements: Windows; `pip install MetaTrader5`; the MT5 "
-    "terminal installed, running and logged in to your broker (Clear: server 'CLEAR PRD'); "
-    "the symbol added to Market Watch."
+    "terminal installed, running and logged in to your broker (Clear: server "
+    "'ClearInvestimentos-CLEAR' for real accounts, 'ClearInvestimentos-DEMO' for demo accounts, "
+    "with 'Save password' ticked); the symbol added to Market Watch. Check the terminal's status "
+    "bar: 'Invalid account' means the login is failing (wrong password, or a demo login on the "
+    "real server)."
 )
 
 
@@ -133,7 +137,10 @@ def load_mt5(
     path = Path(cache_dir) / "mt5" / f"{symbol}_{timeframe}{suffix}.parquet"
     cached = pd.read_parquet(path) if path.exists() else _empty_ohlcv()
     notes = ["MetaTrader 5 data: history depth depends on the broker server and on the "
-             "terminal's 'Max bars in chart' setting."]
+             "terminal's 'Max bars in chart' setting.",
+             "Broker MT5 history can be dividend-adjusted (Clear's is): bars before the latest "
+             "ex-date are scaled below the prices actually traded, and the scale changes at each "
+             "new ex-date. Intraday % returns are unaffected; lot sizing and fixed BRL costs are."]
     try:
         fresh, fetch_notes = _fetch(symbol, start, end, timeframe, server_tz, volume, terminal_path)
         notes += fetch_notes

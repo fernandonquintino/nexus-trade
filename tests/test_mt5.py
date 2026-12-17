@@ -69,8 +69,8 @@ class FakeMT5:
                                connected=True, maxbars=100_000)
 
     def account_info(self):
-        return SimpleNamespace(server="CLEAR PRD", trade_mode=0, margin_mode=1, currency="BRL",
-                               login=123456, balance=99_999.0)
+        return SimpleNamespace(server="ClearInvestimentos-CLEAR", trade_mode=0, margin_mode=1,
+                               currency="BRL", login=123456, balance=99_999.0)
 
     def copy_rates_range(self, symbol, timeframe, date_from, date_to):
         self.requests.append((symbol, timeframe, date_from, date_to))
@@ -134,7 +134,7 @@ def test_load_mt5_uses_cache_when_terminal_unavailable(fake, tmp_path):
 
 def test_load_mt5_without_terminal_or_cache_explains_setup(fake, tmp_path):
     fake.connected = False
-    with pytest.raises(m.MT5Unavailable, match="CLEAR PRD"):
+    with pytest.raises(m.MT5Unavailable, match="ClearInvestimentos-CLEAR"):
         m.load_mt5("PETR4", "2026-10-05", "2026-10-06", "5m", cache_dir=tmp_path)
 
 
@@ -158,7 +158,8 @@ def test_unknown_symbol(fake, tmp_path):
 
 def test_diagnostics_report_account_type_but_not_login_or_balance(fake):
     text = "\n".join(m.mt5_diagnostics("PETR4"))
-    assert "server CLEAR PRD" in text and "demo account" in text and "exchange margin" in text
+    assert "server ClearInvestimentos-CLEAR" in text
+    assert "demo account" in text and "exchange margin" in text
     assert "lot 100/100" in text and "History 5m: 168 bars" in text
     assert "123456" not in text and "99999" not in text and "99,999" not in text
 

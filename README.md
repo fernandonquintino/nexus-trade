@@ -97,7 +97,7 @@ Requirements: one row per bar, with a `timestamp` (bar **start** time) and `open
 
 ### MetaTrader 5 via Clear (evaluation, December 2026)
 
-**Status:** the prototype `nexus_trade.mt5` is tested against a simulated terminal only. It is **not yet validated against a live Clear terminal**; run `notebooks/02_mt5_evaluation.ipynb` before relying on it.
+**Status:** validated against a live Clear terminal on 2026-12-17 (demo server, PETR4, 5m bars, 64 sessions from 2026-09-15 to 2026-12-16; `notebooks/02_mt5_evaluation.ipynb`). MT5 is a better intraday source than Yahoo, with one major caveat: **its prices are dividend-adjusted** (see the results below).
 
 **How the integration works.** There is no web/REST API. The official `MetaTrader5` package (MetaQuotes; Windows-only wheels, including Python 3.13) talks over local IPC to an MT5 terminal that is installed, **running and logged in** on the same Windows machine. Without a terminal, `initialize()` fails with "IPC initialize failed, MetaTrader 5 x64 not found" (verified on this machine).
 
@@ -106,38 +106,46 @@ The package offers market data (bars, ticks, symbol specifications, order book) 
 **Clear specifics.** These come from search-engine snippets of Clear's pages and third-party sources; Clear's site refused automated access, so confirm them with Clear.
 
 - MT5 is listed as free for real accounts; the demo account is reported at R$ 9.90/month.
-- Servers: **CLEAR PRD** (real) and **CLEAR DEMO** (demo).
+- Servers, as shown by the installed Clear terminal: **ClearInvestimentos-CLEAR** (real) and **ClearInvestimentos-DEMO** (demo).
 - The MT5 password is generated in the Clear area (*Minha Conta → Senhas → Senha MetaTrader 5*) once the platform is contracted.
 - MT5 is commonly used at Clear for mini contracts (WIN/WDO) and robots. Check in the terminal (notebook 02 diagnostics) that cash-equity tickers such as PETR4 are available.
 
-**Expected advantages over Yahoo** (to be confirmed with notebook 02):
+**Evaluation results (2026-12-17, demo server ClearInvestimentos-DEMO):**
 
-- full sessions, including 17:00-18:00 and the closing call;
-- 1m bars with longer history (broker-dependent: months to years) and tick data;
-- real traded volume;
-- the same broker feed you would trade on, with a trading API available for later phases.
+| Check | Result |
+|---|---|
+| Connection | Works with a demo account; Python attaches to the logged-in terminal (build 6414). |
+| Timestamps | Bar times are Brasilia time (last tick -3.0 h vs UTC): the `server_tz` default is right. Every Yahoo bar has an MT5 bar with the same timestamp. |
+| Session coverage | 94.4 of 96 bars per session since 2026-11-03 (Yahoo: 82.6, missing 17:00-18:00); 82.4 of 84 before. There is no separate closing-call bar: the closing auction is inside the last bar (17:50, or 16:50 before 2026-11-03), whose close equals the official daily close. `prepare_data` therefore flags every MT5 session as ending early; that is expected, not missing data. |
+| Volume | `real_volume` is shares traded and matches Yahoo bar by bar (median session ratio 1.03). MT5 also includes the opening and closing auction volume, which Yahoo lacks. One Yahoo bar (2026-12-16 13:50) shows 50.5M shares where MT5 shows 1.2M. |
+| History depth | 535,841 1m bars and 107,928 5m bars, back to 2021-12-17 (5 years), versus 60 days of 5m bars at Yahoo. |
+| Lot size | PETR4 volume min/step 100/100, 2 decimals. |
+| **Prices** | **Dividend-adjusted, proportionally.** Since the latest ex-date (2026-12-08) closes match Yahoo exactly; before it every MT5 bar is 0.9713 x Yahoo, matching the R$ 1.21 dividend in Yahoo's dividend record. The cumulative factor (MT5 daily close / Yahoo unadjusted daily close) is 0.90 for Dec 2025, 0.68 for Dec 2023 and **0.32 for Dec 2021**. |
+| Same backtest (MA 9/21, identical config) | Yahoo -13.8% (117 trades, max drawdown 14.9%); MT5 -9.2% (119 trades, max drawdown 10.1%). The data alone changes the result. |
+
+**What the adjustment means.** Within a session the factor is constant, so intraday percentage returns and costs in bps are unaffected. Absolute prices are not the ones traded: older sessions get larger lot sizes for the same capital (about 3x in 2021), fixed BRL costs weigh differently, and prices rounded to 2 decimals have coarser steps (a 1-cent step is about 3x larger relative to a 2021 adjusted price). The scale also changes at every new ex-date: re-fetching overlapping bars triggers the cache's "revised prices" warning, but a load that does not overlap the cache can mix price bases silently. Delete `data/historical/mt5/` after an ex-date. The terminal lists PETR4M and PETR4Q next to PETR4, but neither has history; ask Clear whether an unadjusted series exists. Unadjusted prices could also be rebuilt by dividing by the daily factor against an official unadjusted daily close (e.g. B3 COTAHIST), though the rounding stays.
 
 **Drawbacks:**
 
 - Windows-only, and the desktop terminal must be running and logged in, so there is no cloud, Linux or CI usage.
-- History depth is unknown until tested; it depends on Clear's server and the terminal's *Max bars in chart* setting.
-- The MetaQuotes docs are ambiguous about whether bar times are UTC or the server clock.
+- Dividend-adjusted prices (above).
+- Results come from the demo server; the real server's feed was not compared.
 - Data is for personal use only, with no redistribution.
 - The same package can send real orders; this project keeps MT5 access read-only.
 
 **One-time setup for the evaluation:**
 
 1. Enable MT5 at Clear and generate the MT5 password.
-2. Install the MT5 terminal and log in to CLEAR PRD.
+2. Install the Clear MT5 terminal and log in with "Save password" ticked: a real account on **ClearInvestimentos-CLEAR** (with the MT5 password from Clear's site), a demo account on **ClearInvestimentos-DEMO**. A demo login on the real server fails with "Invalid account". A demo account is enough here: this project only reads market data.
 3. Add PETR4 to Market Watch and set *Tools → Options → Charts → Max bars in chart* to *Unlimited*.
-4. Run `notebooks/02_mt5_evaluation.ipynb` and fill in its checklist.
+4. Run `notebooks/02_mt5_evaluation.ipynb` to repeat the evaluation for another ticker or period.
 
 **Usage:** set `DATA_SOURCE = "mt5"` in notebook 01, or:
 
 ```python
 from nexus_trade import load_mt5, mt5_diagnostics, prepare_data
 print("\n".join(mt5_diagnostics("PETR4")))
-raw = load_mt5("PETR4", "2026-09-15", "2026-12-08", timeframe="5m")
+raw = load_mt5("PETR4", "2026-09-15", "2026-12-16", timeframe="5m")
 data, report = prepare_data(raw)
 ```
 
