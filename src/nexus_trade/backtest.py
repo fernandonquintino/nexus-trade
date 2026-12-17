@@ -28,6 +28,10 @@ Execution model (also documented in README "Execution assumptions"):
    Margin-traded: ``contracts`` (default one lot), reduced to what the margin per contract
    allows within ``equity * capital_allocation``. Cash moves only by realized P&L and fees.
 7. Bars before ``start`` only warm up indicators: no orders, no portfolio rows.
+8. Optional broker forced close (Clear's "zeragem compulsoria"): if ``broker_close_time`` is set
+   and ``flatten_time`` is at or after it, the broker is the one closing the position, so each
+   ``session_close`` exit also pays ``forced_close_fee_per_unit`` per share/contract
+   (exit reason ``broker_forced_close``). Off by default: the strategy flattens itself first.
 """
 
 import math
@@ -88,6 +92,8 @@ class BacktestConfig:
     flatten_time: time | str = "16:45"
     instrument: Instrument = CASH_EQUITY
     contracts: int | None = None  # margin-traded only; None: one lot
+    forced_close_fee_per_unit: float = 0.0  # e.g. Clear's R$ 20.00 per contract
+    broker_close_time: time | str | None = None  # the broker's forced-close cut-off
 
     def __post_init__(self):
         if self.initial_capital <= 0:
@@ -98,6 +104,10 @@ class BacktestConfig:
             raise ValueError("lot_size must be a positive integer")
         if _as_time(self.entry_cutoff) > _as_time(self.flatten_time):
             raise ValueError("entry_cutoff must not be later than flatten_time")
+        if self.forced_close_fee_per_unit < 0:
+            raise ValueError("forced_close_fee_per_unit must be non-negative")
+        if self.forced_close_fee_per_unit > 0 and self.broker_close_time is None:
+            raise ValueError("forced_close_fee_per_unit needs broker_close_time")
         if self.contracts is not None:
             if not self.instrument.is_margined:
                 raise ValueError("contracts applies to margin-traded instruments only")
@@ -108,6 +118,12 @@ class BacktestConfig:
     @property
     def lot(self) -> int:
         return self.lot_size if self.lot_size is not None else self.instrument.lot_size
+
+    @property
+    def broker_closes(self) -> bool:
+        """True if end-of-day exits happen at or after the broker's forced-close cut-off."""
+        return (self.broker_close_time is not None and self.forced_close_fee_per_unit > 0
+                and _as_time(self.flatten_time) >= _as_time(self.broker_close_time))
 
 
 @dataclass
@@ -276,9 +292,15 @@ def run_backtest(
         }
 
     def close_position(i: int, reason: str, signal_index: int | None) -> None:
-        nonlocal cash, position, realized
+        nonlocal cash, position, realized, cum_fees
         p = position
+        if reason == "session_close" and config.broker_closes:
+            reason = "broker_forced_close"
         exit_order = fill(i, -p["side"], p["quantity"], "exit", reason, signal_index)
+        if reason == "broker_forced_close":
+            extra = config.forced_close_fee_per_unit * p["quantity"]
+            exit_order["fees"] += extra
+            cum_fees += extra
         exit_price = exit_order["fill_price"]
         if margined:
             cash += p["side"] * p["quantity"] * (exit_price - p["entry_price"]) * mult

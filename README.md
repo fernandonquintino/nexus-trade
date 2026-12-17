@@ -11,25 +11,32 @@ Build a reliable environment for researching and evaluating trading strategies, 
 - **Phase 1:** B3 cash equities, long-only (`01_basic_backtest.ipynb`).
 - **MetaTrader 5 evaluation:** Clear's MT5 feed as a data source (`02_mt5_evaluation.ipynb`).
 - **WIN futures:** day trade on the mini Ibovespa future, long and short, from Clear's MT5 data (`03_win_futures_backtest.ipynb`).
+- **Reports and taxes:** one pipeline call (`run_experiment` + `write_report`) produces a Markdown report per strategy and parameter set, with results before and after day-trade income tax.
 
 ## Project structure
 
 ```text
 nexus_trade/
 ├── data/historical/          # downloaded/imported market data (local cache, NOT committed)
-├── notebooks/
-│   ├── 01_basic_backtest.ipynb   # main interface: configure, run, inspect
+├── notebooks/                # run in place; outputs stay local (stripped from commits)
+│   ├── 01_basic_backtest.ipynb   # B3 stock day trade (long-only) + report
 │   ├── 02_mt5_evaluation.ipynb   # MetaTrader 5 (Clear) data evaluation, needs a live terminal
-│   └── 03_win_futures_backtest.ipynb  # WIN mini-index day trade, long/short, MT5 data
-├── outputs/                  # executed notebooks and other generated files (NOT committed)
+│   └── 03_win_futures_backtest.ipynb  # WIN mini-index day trade (long/short) + report
+├── outputs/reports/          # one Markdown report (+ PNG charts) per strategy run (committed)
+│   └── <SYMBOL>_<timeframe>/<strategy>_<params>.md, figures/<strategy>_<params>/*.png
 ├── src/nexus_trade/
-│   ├── market.py             # B3 facts and instrument specs (stocks, WIN), with sources
+│   ├── market.py             # B3 facts, instrument specs (stocks, WIN), costs, tax rates; sources
 │   ├── data.py               # Yahoo download + cache, CSV/Parquet import, validation, resampling
 │   ├── mt5.py                # MetaTrader 5 loader, diagnostics, futures roll detection (read-only)
-│   ├── strategies.py         # strategy functions, registry, look-ahead check
+│   ├── strategies/           # one module per strategy, auto-registered
+│   │   ├── registry.py       # contract, @register, report slugs, look-ahead check
+│   │   └── moving_average.py # moving-average crossover
 │   ├── backtest.py           # bar-by-bar execution engine (costs, sizing, session rules)
 │   ├── metrics.py            # performance summary, daily performance, drawdown
-│   └── visualization.py      # Plotly charts and readable tables
+│   ├── taxes.py              # day-trade income tax (20%, loss carryforward, 1% IRRF)
+│   ├── experiment.py         # Experiment -> run_experiment -> write_report pipeline
+│   ├── report_figures.py     # static PNG charts for reports (matplotlib)
+│   └── visualization.py      # interactive Plotly charts and readable tables (notebooks)
 ├── tests/                    # pytest suite on deterministic synthetic data
 ├── pyproject.toml            # package metadata + pytest/ruff settings
 └── requirements.txt          # pinned dependencies (includes the package itself, editable)
@@ -44,25 +51,69 @@ py -3.13 -m venv .venv
 .venv\Scripts\Activate.ps1          # Git Bash: source .venv/Scripts/activate
 python -m pip install --upgrade pip
 pip install -r requirements.txt     # also installs src/nexus_trade in editable mode
+nbstripout --install                # once per clone: strip notebook outputs from commits
 pytest                              # should report all tests passing
 ```
+
+**Notebook outputs never reach git.** Notebooks keep their outputs on your machine, but the charts embed provider price data, which may not be redistributed, and this repository is public. `.gitattributes` routes every `.ipynb` through the `nbstripout` git filter, so commits contain the notebooks without outputs. The filter is registered per clone by `nbstripout --install`. A test fails if it is missing.
 
 **Always run Jupyter from the activated virtual environment.** Alternatively, select the `.venv` interpreter as the notebook kernel in VS Code/Cursor. Otherwise the generic `python3` kernel may start a global Python that doesn't have the project installed (`ModuleNotFoundError: nexus_trade`).
 
 ## Running your first backtest
 
 1. Activate the venv and start JupyterLab: `jupyter lab`. Or open the notebook in VS Code/Cursor with the `.venv` kernel.
-2. Open `notebooks/01_basic_backtest.ipynb`.
-3. Edit the configuration cell (ticker, dates, timeframe, capital, strategy, costs, session rules).
-4. Run all cells. The notebook downloads (or reads cached) data, validates it, runs the strategy and the backtest, checks the run's internal consistency, and shows the summary, charts and trade list.
+2. Open `notebooks/01_basic_backtest.ipynb` (stocks) or `03_win_futures_backtest.ipynb` (WIN).
+3. Edit the `Experiment` in the configuration cell: symbol, dates, timeframe, strategy and parameters, capital, costs, session rules.
+4. Run all cells. The notebook then:
+   - loads (or reads cached) data and validates it;
+   - runs the strategy and the backtest, and checks the run's internal consistency;
+   - shows results before and after tax, the monthly evolution, and interactive charts;
+   - writes the Markdown report.
 
-To execute the notebook headlessly (output goes to the ignored `outputs/` folder):
+To execute a notebook headlessly, in place:
 
 ```powershell
-jupyter nbconvert --to notebook --execute notebooks/01_basic_backtest.ipynb --output-dir outputs
+jupyter nbconvert --to notebook --execute --inplace notebooks/03_win_futures_backtest.ipynb
 ```
 
-The committed notebook is kept **without outputs**, because outputs would embed market data. Clear the outputs before committing changes to it.
+The same pipeline without a notebook:
+
+```python
+from nexus_trade import Experiment, run_experiment, write_report
+exp = Experiment.win("2026-06-01", "2026-12-16", params={"short_window": 9, "long_window": 21,
+                                                         "reset_each_session": True})
+path = write_report(run_experiment(exp))   # outputs/reports/WIN_N_5m/moving_average_sw_9_lw_21_rs.md
+```
+
+`Experiment.stock("PETR4", start, end, ...)` is the stock preset. Every field can be overridden, and `exp.with_(slippage_ticks_per_side=1)` makes a variant.
+
+## Strategy reports
+
+`write_report` writes `outputs/reports/<SYMBOL>_<timeframe>/<slug>.md` plus its charts in `figures/<slug>/`. Characters in the symbol other than letters and digits become `_` (`WIN$N` gives `WIN_N`).
+
+**File names.** The slug is the strategy's prefix followed by every parameter, in the function's order with defaults filled in. Numbers appear as `abbr_value`; booleans appear as a bare `abbr` only when True. Examples:
+- `moving_average_sw_9_lw_21`: short_window 9, long_window 21.
+- `moving_average_sw_9_lw_21_rs`: the same, plus reset_each_session.
+
+Rerunning the same strategy and parameters overwrites the report; the period is written inside it.
+
+**Contents:**
+- **Header:** instrument, data source, timeframe, period, sessions, net P&L before and after tax, and the code version (git commit).
+- **Strategy:** description and parameters.
+- **Assumptions:** every execution, cost and tax assumption, marked verified, derived, assumed or user setting.
+- **Data quality:** validation report, coverage, look-ahead check, contract rolls.
+- **Results:** before tax (full metrics); after tax, with the monthly tax computation.
+- **Monthly evolution:** trades, win rate, gross P&L, fees, slippage, net before and after tax, and equity.
+- **Charts:**
+  - equity before vs after tax;
+  - drawdown;
+  - daily P&L;
+  - monthly P&L;
+  - cumulative costs;
+  - trade-result distribution;
+  - the session of the largest loss.
+
+Reports contain results and chart images, never the raw price series, so they are committed.
 
 ## Historical market data
 
@@ -85,11 +136,11 @@ These points were verified against the live API on 2026-12-08/09 with PETR4.SA:
 - **Session coverage.** Yahoo serves bars only from 10:00 to 17:00 (America/Sao_Paulo). B3 trading runs to 18:00 since **2026-11-03** (closing call 17:55-18:00), so **the last hour of every session since then is missing** in Yahoo data. Before that date, the closing-call bar (16:55) is usually missing. The data report flags all of this; the default `FLATTEN_TIME = "16:45"` keeps the simulation inside the covered window.
 - **Missing and zero-volume bars.** Some bars are absent (mostly at the open) and some have zero volume. Missing bars are never filled. Zero-volume bars are removed, because no trade happened and their prices are not executable. Both are reported.
 - **Prices.** Intraday prices are **not dividend-adjusted** ('Adj Close' equals 'Close'), which is what you want for tradable intraday prices. Yahoo may retroactively adjust history for splits; the cache warns if previously cached prices are revised. Positions never stay open overnight, so dividends do not affect trade P&L.
-- **Terms.** Yahoo data is for personal/research use. It must not be redistributed, which is why `data/` and `outputs/` are gitignored.
+- **Terms.** Yahoo data is for personal/research use. It must not be redistributed, which is why `data/` is gitignored and notebook outputs are stripped from commits.
 
 ### Importing your own data (CSV/Parquet)
 
-Set `DATA_SOURCE = "file"` and `DATA_FILE = "path/to/file.csv"` in the notebook, or call `load_file` directly:
+Use `Experiment(..., source="file", data_file="path/to/file.csv")` in a notebook, or call `load_file` directly:
 
 ```python
 raw = load_file("data/historical/petr4_1m.csv",
@@ -145,7 +196,7 @@ The package offers market data (bars, ticks, symbol specifications, order book) 
 3. Add PETR4 to Market Watch and set *Tools → Options → Charts → Max bars in chart* to *Unlimited*.
 4. Run `notebooks/02_mt5_evaluation.ipynb` to repeat the evaluation for another ticker or period.
 
-**Usage:** set `DATA_SOURCE = "mt5"` in notebook 01, or:
+**Usage:** `Experiment.stock("PETR4", ..., source="mt5")` in notebook 01, or:
 
 ```python
 from nexus_trade import load_mt5, mt5_diagnostics, prepare_data
@@ -213,9 +264,22 @@ Validation runs these steps and never fills or fabricates data:
 
 ## Writing a new strategy
 
-A strategy is a plain function that receives clean bars and returns signals:
+Each strategy is one module in `src/nexus_trade/strategies/`. Every module there is imported automatically. A strategy is a plain function that receives clean bars and returns signals, registered with `@register`:
 
 ```python
+# src/nexus_trade/strategies/breakout.py
+import pandas as pd
+
+from nexus_trade.strategies.registry import register
+
+
+@register(
+    name="breakout",
+    slug_prefix="breakout",
+    description="Go long when the close breaks above the highest high of the last `window` "
+                "bars; signal -1 below the lowest low.",
+    abbreviations={"window": "w"},   # report file: breakout_w_12.md
+)
 def breakout(data, window=12):
     high = data["high"].rolling(window).max().shift(1)   # previous bars only
     low = data["low"].rolling(window).min().shift(1)
@@ -232,27 +296,29 @@ Rules:
 - The value at bar *t* may only use data up to the close of bar *t*.
 - Do not handle orders, quantities, costs or capital; the engine does that.
 
-Use it in the notebook with `STRATEGY = breakout` and `STRATEGY_PARAMS = {"window": 12}`, or register it in `STRATEGIES` in `strategies.py` to refer to it by name. The notebook runs `check_no_lookahead`, which re-runs the strategy on truncated histories and fails if past signals change when future bars are added.
+- Give every parameter an abbreviation; registration fails otherwise, because report file names need them.
+
+Use it with `Experiment(..., strategy="breakout", params={"window": 12})`. Every run calls `check_no_lookahead`, which re-runs the strategy on truncated histories and fails if past signals change when future bars are added.
 
 ## Backtesting and execution assumptions
 
 - **One asset, at most one open position, market orders, no overnight positions.** Stocks: long-only, paid in full, no leverage. WIN: long or short, a fixed number of contracts backed by margin.
-- **No look-ahead:** the signal of bar *t* is read at the close of *t*; the order fills at the **open of the next bar**. Bars before `START_DATE` only warm up indicators (no orders).
+- **No look-ahead:** the signal of bar *t* is read at the close of *t*; the order fills at the **open of the next bar**. Bars before `start` only warm up indicators (no orders).
 - **Entries** fill only if the next bar:
   - belongs to the same session;
   - directly follows the signal bar (no missing candle in between);
-  - starts before `ENTRY_CUTOFF` (default 16:30).
+  - starts before `entry_cutoff` (default 16:30).
 
   Otherwise the order is cancelled and logged with the reason. Signals never carry over to the next session.
 - **Exits** fill at the open of the next available bar of the same session.
 - **Reversals** (WIN): a target opposite to the open position exits and enters at the same next-bar open. If the entry is not allowed (cutoff, missing candle, margin), the exit still happens.
-- **Mandatory liquidation:** open positions are sold at the open of the first bar at or after `FLATTEN_TIME` (default 16:45). This rule is fixed in advance and does not depend on hindsight.
-- **Incomplete sessions:** a session is traded only if its data contains a bar at or after `FLATTEN_TIME`, so a liquidation price exists. Holding a position at the end of a session is treated as an engine error.
+- **Mandatory liquidation:** open positions are sold at the open of the first bar at or after `flatten_time` (default 16:45). This rule is fixed in advance and does not depend on hindsight.
+- **Incomplete sessions:** a session is traded only if its data contains a bar at or after `flatten_time`, so a liquidation price exists. Holding a position at the end of a session is treated as an engine error.
 - **Sizing:**
-  - The quantity is the largest multiple of `LOT_SIZE` whose cost, including fees and slippage, fits in `CAPITAL_ALLOCATION` × cash, estimated at the signal bar's close.
+  - The quantity is the largest multiple of `lot_size` whose cost, including fees and slippage, fits in `capital_allocation` × cash, estimated at the signal bar's close.
   - At the fill, the quantity is reduced if the actual cost exceeds the available cash, or the order is cancelled if not even one lot fits.
   - Cash never goes negative.
-  - WIN: `CONTRACTS` per trade (default 1), reduced to what `margin_per_unit` × contracts allows within `CAPITAL_ALLOCATION` × equity, or cancelled.
+  - WIN: `contracts` per trade (default 1), reduced to what `margin_per_unit` × contracts allows within `capital_allocation` × equity, or cancelled.
 - **Costs**, charged on entry and exit:
   - fixed BRL per order;
   - proportional bps of traded value (stocks);
@@ -269,13 +335,37 @@ Use it in the notebook with `STRATEGY = breakout` and `STRATEGY_PARAMS = {"windo
 
 | Parameter | Default | Status |
 |---|---|---|
-| `TRANSACTION_COST_BPS` | 2.3 | **Verified:** B3 cash-equity day-trade fees, lowest volume tier (0.00500% negotiation + 0.01800% CCP = 0.0230% per side, taxes included). Source: [B3 fee page](https://www.b3.com.br/pt_br/produtos-e-servicos/tarifas/listados-a-vista-e-derivativos/renda-variavel/tarifas-de-acoes-e-fundos-de-investimento/a-vista/), accessed 2026-12-08 (the page shows no effective date). Higher tiers go down to 0.0115%. |
-| `FIXED_COST_PER_ORDER` | 0.00 | **Unverified:** third-party 2026 reviews report zero brokerage at Clear for self-directed electronic stock orders. Clear's own cost page could not be read automatically (HTTP 403). Check it before trading. |
-| `SLIPPAGE_BPS` | 2.0 | **Illustrative assumption**, not measured. |
-| `LOT_SIZE` | 100 | **Verified:** standard B3 lot for most stocks, including PETR4. Odd lots (1-99) trade in the separate fractional market (ticker suffix `F`); `LOT_SIZE = 1` only approximates it. |
+| `proportional_bps` | 2.3 | **Verified:** B3 cash-equity day-trade fees, lowest volume tier (0.00500% negotiation + 0.01800% CCP = 0.0230% per side, taxes included). Source: [B3 fee page](https://www.b3.com.br/pt_br/produtos-e-servicos/tarifas/listados-a-vista-e-derivativos/renda-variavel/tarifas-de-acoes-e-fundos-de-investimento/a-vista/), accessed 2026-12-08 (the page shows no effective date). Higher tiers go down to 0.0115%. |
+| `fixed_per_order` | 0.00 | **Unverified:** third-party 2026 reviews report zero brokerage at Clear for self-directed electronic stock orders. Clear's own cost page could not be read automatically (HTTP 403). Check it before trading. |
+| `slippage_bps` | 2.0 | **Illustrative assumption**, not measured. |
+| `lot_size` | 100 | **Verified:** standard B3 lot for most stocks, including PETR4. Odd lots (1-99) trade in the separate fractional market (ticker suffix `F`); `lot_size=1` only approximates it. |
 | Session hours | 10:00-17:00 while US DST is in effect, else 10:00-18:00 | **Verified for 2026:** [B3 trading hours](https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/horario-de-negociacao/acoes/) (10:00-17:55 + closing call to 18:00 since 2026-11-03). Earlier years differ; pass a custom schedule to `prepare_data` if needed. |
 
-Income tax on day trades (20% of monthly net profit, with 1% withheld at source) is not modelled.
+### Clear costs for WIN (Clear's cost table)
+
+| Cost | Value | In the model |
+|---|---|---|
+| Clear brokerage | zero | `brokerage_per_side = 0.00` |
+| B3 fees | R$ 0.50 per contract, round trip | `exchange_fee_per_side = 0.25` |
+| Income tax | 20% of the monthly net taxable profit | `taxes.day_trade_taxes`, after the backtest |
+| IRRF (withheld at source) | 1%, credited against the tax due | same |
+| Clear forced close (zeragem compulsória) | R$ 20.00 per contract + taxes | optional: `forced_close_fee_per_unit=20.0` with `broker_close_time`; off by default |
+| Spread / slippage | variable | `slippage_ticks_per_side`, default 0.5 tick (estimated from the WING27 spread) |
+
+**Forced close.** By default the strategy closes its own positions at `flatten_time`, before Clear's cut-off, so no fee applies. If you set `broker_close_time` and `flatten_time` is at or after it, the engine treats each end-of-day exit as Clear's forced close: the exit reason becomes `broker_forced_close` and the fee is charged. The taxes on the fee are not modelled.
+
+### Income tax (day trade, individuals)
+
+Results are reported **before tax first, then after tax**. `nexus_trade.taxes` applies the rules of IN RFB 1.585/2015 month by month:
+
+- **Rate:** 20% of the monthly net day-trade result after fees and slippage.
+- **Losses:** carried forward indefinitely; they offset only future day-trade gains.
+- **IRRF:** 1% of each session's positive net result is withheld at source and credited against the month's tax. Any excess carries forward as a credit.
+- **Small amounts:** tax below R$ 10.00 is not paid that month; it carries over to the next DARF.
+- **Cash timing (simplified):** IRRF is deducted at the end of the session and the DARF at the end of the month. In reality the DARF is due on the last business day of the following month.
+- **Not modelled:** the R$ 1.00 IRRF dispensation, and other day-trade results in the same month (other assets or brokers).
+
+The output is an estimate, not tax advice.
 
 ## Performance metrics
 
@@ -303,7 +393,8 @@ The suite uses deterministic **synthetic** data with hand-computed expectations.
 - insufficient capital, incomplete sessions and missing candles, signals not carried overnight, the warm-up period, and runs with no trades;
 - drawdown calculation, undefined metrics, and data validation and import;
 - the MetaTrader 5 loader against a fake terminal: timestamp conventions, real vs tick volume, caching and offline fallback, refusal of shifted data, diagnostics privacy, and the Yahoo/MT5 comparison;
-- WIN futures: point value, per-contract fees, slippage in points, short trades, reversals, margin limits (including a reversal without margin, which still exits), cash and equity reconciliation on random long/short trading, per-session indicator reset, the WIN schedule, and roll detection.
+- WIN futures: point value, per-contract fees, slippage in points, short trades, reversals, margin limits (including a reversal without margin, which still exits), cash and equity reconciliation on random long/short trading, per-session indicator reset, the WIN schedule, and roll detection;
+- the strategy registry and report slugs, monthly taxes (hand-computed: loss carryforward, IRRF credit, DARF minimum), after-tax equity, Clear's forced-close fee, the WIN cost preset, a full report written from a synthetic file, and the nbstripout filter.
 
 ## Known limitations
 
@@ -318,5 +409,5 @@ The suite uses deterministic **synthetic** data with hand-computed expectations.
 - No B3 holiday calendar: weekdays without data are reported, not classified. Exceptional sessions (e.g. Ash Wednesday's late opening) are not modelled; they show up as late starts in the data report.
 - The B3 session-hours rule is verified for 2026; older data may follow other schedules.
 - By default indicators span session boundaries, including the overnight gap and, for Yahoo, the missing last hour. `moving_average_crossover(reset_each_session=True)` restarts them every session (used for WIN, whose continuous series jumps at contract rolls).
-- Fees use one proportional tier and ignore monthly volume discounts. Brokerage, platform fees and taxes are not modelled.
+- Fees use the lowest B3 tier and ignore monthly volume discounts. Platform fees are not modelled; taxes are estimated after the backtest (see above).
 - A single asset at a time. Stock short selling, other futures (e.g. WDO), multiple assets, optimization and live trading are out of scope.

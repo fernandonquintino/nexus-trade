@@ -108,6 +108,12 @@ class Instrument:
     def is_margined(self) -> bool:
         return self.margin_per_unit is not None
 
+    def ticks_to_points(self, ticks: float) -> float:
+        """Price distance of ``ticks`` minimum increments (e.g. 0.5 tick of WIN = 2.5 points)."""
+        if ticks < 0:
+            raise ValueError("ticks must be non-negative")
+        return ticks * self.tick_size
+
 
 # B3 cash equity: 100-share lots, paid in full, long-only.
 CASH_EQUITY = Instrument(name="B3 cash equity")
@@ -115,8 +121,8 @@ CASH_EQUITY = Instrument(name="B3 cash equity")
 # Mini Ibovespa future (WIN). Point value R$ 0.20 and tick of 5 points (= R$ 1.00 per
 # contract): verified on the B3 product page and in Clear's MT5 symbol spec (WING27:
 # tick size 5, tick value R$ 1.00), accessed 2026-12-17. Lot: 1 contract.
-WIN_POINT_VALUE = 0.20
-WIN_TICK_POINTS = 5.0
+WIN_CONTRACT_MULTIPLIER = 0.20
+WIN_TICK_SIZE = 5.0
 
 # Day-trade margin per WIN contract: an ASSUMPTION. Clear's minicontract e-book lists R$ 100
 # (undated); a B3 article cites R$ 155; B3's product page illustrates 0.5% of notional for day
@@ -129,17 +135,32 @@ WIN_DAY_TRADE_MARGIN_BRL_ASSUMED = 155.0
 # the B3 fee page for Ibovespa futures; the order of the steps follows B3's "regras de calculo"
 # page, whose formulas are images, so the result is derived, not quoted. Accessed 2026-12-17.
 # The settlement fee (R$ 0.30) applies only to positions held to expiry, never to day trades.
-B3_WIN_DAY_TRADE_FEE_PER_CONTRACT = 0.25
+B3_WIN_EXCHANGE_FEE_PER_SIDE = 0.25
+B3_WIN_EXCHANGE_FEE_ROUND_TRIP = 2 * B3_WIN_EXCHANGE_FEE_PER_SIDE  # R$ 0.50, matches Clear's table
 
-# Clear brokerage on mini contracts: reported as R$ 0.00 by third-party sources; NOT verified
-# on Clear's own pages (they refuse automated access). Treat as an assumption.
-CLEAR_WIN_BROKERAGE_BRL_UNVERIFIED = 0.0
+# Clear brokerage on mini contracts: R$ 0.00 per side according to Clear's cost table as
+# provided by the user (2026-12-17); third-party sources agree. Clear's pages refuse automated
+# access, so it was not read at the source.
+CLEAR_BROKERAGE_FEE_PER_SIDE = 0.0
+
+# Clear "zeragem compulsoria": R$ 20.00 per contract plus taxes (taxes not modelled) when Clear
+# force-closes an open day trade near the end of the session. Clear's cost table as provided by
+# the user (2026-12-17). Clear's cut-off time is not modelled by default; see
+# BacktestConfig.broker_close_time.
+CLEAR_FORCED_CLOSE_FEE_PER_CONTRACT = 20.0
+
+# Day-trade income tax for individuals (Brazil): 20% of the monthly net day-trade result, with
+# 1% withheld at source (IRRF) on positive daily results and credited against the tax due.
+# Source: IN RFB 1.585/2015 (arts. 54, 57 and 65), and Clear's cost table as provided by the user.
+DAY_TRADE_INCOME_TAX_RATE = 0.20
+DAY_TRADE_WITHHOLDING_RATE = 0.01
+DARF_MINIMUM_BRL = 10.0  # tax below R$ 10 is carried to the next month (no DARF issued)
 
 WIN = Instrument(
     name="WIN (mini Ibovespa future)",
-    multiplier=WIN_POINT_VALUE,
+    multiplier=WIN_CONTRACT_MULTIPLIER,
     lot_size=1,
-    tick_size=WIN_TICK_POINTS,
+    tick_size=WIN_TICK_SIZE,
     allow_short=True,
     margin_per_unit=WIN_DAY_TRADE_MARGIN_BRL_ASSUMED,
     schedule=b3_win_session_hours,

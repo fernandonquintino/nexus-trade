@@ -35,6 +35,8 @@ MetaTrader5==5.0.6231; sys_platform == "win32"
 # Development and testing
 pytest==9.2.0
 ruff==0.17.6
+# Strips notebook outputs from commits (git filter); run `nbstripout --install` once per clone.
+nbstripout==0.9.2
 
 # Transitive pin: formulaic (via statsmodels) declares `wrapt>=1.17.0rc1`,
 # which lets pip select pre-release builds. Pin the latest stable release.
