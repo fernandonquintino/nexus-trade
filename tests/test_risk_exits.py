@@ -301,3 +301,30 @@ def test_relative_times_need_both_values_and_session_bounds():
     data = win_bars().drop(columns=["session_open", "session_close"])
     with pytest.raises(ValueError, match="session_close"):
         run_backtest(data, targets_at(data, {"10:00": 1}), relative_config())
+
+
+# --------------------------------------------------------------------------- ratios
+
+
+def test_futures_sharpe_uses_pnl_over_initial_capital():
+    from nexus_trade.metrics import daily_performance, ratio_returns, sharpe_ratio, summarize
+
+    # Ten losing days of R$ 850, then ten winning days of R$ 800: a net loss.
+    days = pd.bdate_range("2026-10-05", periods=20).strftime("%Y-%m-%d")
+    moves = [-4_250] * 10 + [4_000] * 10
+    frames, targets = [], []
+    for day, move in zip(days, moves, strict=True):
+        bars = win_bars(day, opens={"10:05": 100_000.0, "11:05": 100_000.0 + move})
+        frames.append(bars)
+        targets.append(targets_at(bars, {"10:00": 1, "11:00": 0}, day))
+    result = run_backtest(pd.concat(frames), pd.concat(targets), win_config())
+    daily = daily_performance(result)
+    base, text = ratio_returns(result, daily)
+    assert "initial capital" in text
+    pd.testing.assert_series_equal(base, daily["pnl"] / 10_000.0)
+    assert result.trades["net_pnl"].sum() < 0
+    assert sharpe_ratio(base)[0] < 0
+    # Percent returns on the shrinking equity weigh the later gains more: positive Sharpe.
+    assert sharpe_ratio(daily["return_pct"])[0] > 0
+    sharpe = summarize(result).set_index("metric").loc["Sharpe ratio", "value"]
+    assert sharpe == pytest.approx(sharpe_ratio(base)[0])

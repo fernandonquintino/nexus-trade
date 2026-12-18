@@ -30,6 +30,20 @@ def max_drawdown(equity: pd.Series, initial_capital: float | None = None) -> tup
     return float(-dd["drawdown"].min()), float(-dd["drawdown_pct"].min())
 
 
+def ratio_returns(result: BacktestResult, daily: pd.DataFrame) -> tuple[pd.Series, str]:
+    """Daily returns for Sharpe/Sortino, and how they are measured.
+
+    Margin-traded futures trade a fixed number of contracts whatever the equity, so a day's
+    return is its P&L over the initial capital: percent returns on current equity would weigh
+    the same R$ result more after losses (a losing run can then show a positive Sharpe).
+    Cash equity is sized from current cash, so percent returns on equity are used.
+    """
+    if result.config.instrument.is_margined:
+        return (daily["pnl"] / result.config.initial_capital,
+                "daily P&L over the initial capital (fixed contracts)")
+    return daily["return_pct"], "daily returns on equity"
+
+
 def daily_performance(result: BacktestResult) -> pd.DataFrame:
     """One row per session in the backtest period. Positions are flat overnight, so the
     end-of-session equity is cash."""
@@ -197,10 +211,13 @@ def summarize(result: BacktestResult, risk_free_rate: float = 0.0) -> pd.DataFra
     dd_brl, dd_pct = max_drawdown(p["equity"], initial)
     add("Risk", "Maximum drawdown", dd_brl, "BRL", "peak-to-trough on bar-close equity")
     add("Risk", "Maximum drawdown (%)", dd_pct, "pct", "relative to the running peak")
-    sharpe, sharpe_note = sharpe_ratio(daily["return_pct"], risk_free_rate)
-    add("Risk", "Sharpe ratio", sharpe, "ratio", sharpe_note)
-    sortino, sortino_note = sortino_ratio(daily["return_pct"])
-    add("Risk", "Sortino ratio", sortino, "ratio", sortino_note)
+    ratio_base, ratio_text = ratio_returns(result, daily)
+    sharpe, sharpe_note = sharpe_ratio(ratio_base, risk_free_rate)
+    add("Risk", "Sharpe ratio", sharpe, "ratio",
+        sharpe_note if sharpe is None else f"{ratio_text}; {sharpe_note}")
+    sortino, sortino_note = sortino_ratio(ratio_base)
+    add("Risk", "Sortino ratio", sortino, "ratio",
+        sortino_note if sortino is None else f"{ratio_text}; {sortino_note}")
     calmar, calmar_note = calmar_ratio(annual, dd_pct)
     add("Risk", "Calmar ratio", calmar, "ratio", calmar_note)
     months = monthly_pnl(result)
