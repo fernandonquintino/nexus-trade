@@ -1221,7 +1221,8 @@ def run_executable(h: Holdout, data5: pd.DataFrame, selection_path: Path, worker
             split = HOLD
         paper = an.window(paper, split.start, split.end)
         ex = pd.Series(r.daily).reindex(paper.index, fill_value=0.0)
-        stop = pd.Timestamp(r.first_refusal).date() if r.first_refusal is not None else None
+        stop = None if r.first_refusal is None or pd.isna(r.first_refusal) else pd.Timestamp(
+            r.first_refusal).date()
         upto = paper.index < stop if stop is not None else np.ones(len(paper), dtype=bool)
         checks.append({"family": SHORT[r.family], "split": r.split,
                        "sessions_compared": int(upto.sum()),
@@ -1426,10 +1427,15 @@ def write_data_and_splits(features: pd.DataFrame, view: StoreView, baselines: di
         "",
         "Structural differences that matter for interpretation:",
         "",
-        "- **Session length**: development has US daylight-saving sessions closing at 17:55 "
-        "(about 40% of 2022-2024 sessions); the holdout has none in the data, so the entry "
-        "cutoff and flattening (relative to the close) fall 30 minutes later there.",
-        "- **Index level**: about 100-130k points in development vs 120-160k in the holdout: "
+        "- **Session length**: sessions closing at 17:55 (US daylight saving) are "
+        f"{f.loc[is_dev, 'short_session'].mean():.0%} of development (see the table: none "
+        "from 2024 on in this data, per the session-hours rule) and absent from the holdout, "
+        "so the entry cutoff and flattening (relative to the close) differ by 30 minutes.",
+        "- **Index level**: yearly means from "
+        f"{yearly.loc[yearly.index <= DEV.end.year, 'level'].min():,.0f} to "
+        f"{yearly.loc[yearly.index <= DEV.end.year, 'level'].max():,.0f} points in "
+        f"development vs {yearly.loc[yearly.index > DEV.end.year, 'level'].min():,.0f} to "
+        f"{yearly.loc[yearly.index > DEV.end.year, 'level'].max():,.0f} in the holdout: "
         "fixed-point stops, targets and slippage are relatively smaller later; the "
         "volatility-scaled exits address this.",
         "- **Costs**: the 2.5-point slippage was measured on 2026 quotes and applied to every "
