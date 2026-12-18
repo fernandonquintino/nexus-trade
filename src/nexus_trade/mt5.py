@@ -19,6 +19,7 @@ Every load checks that sessions start near the official open of the instrument's
 (10:00 for stocks, 09:00 for WIN) and refuses shifted data instead of caching it.
 """
 
+import os
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 
@@ -66,7 +67,19 @@ def _import_mt5():
     return mt5
 
 
+OFFLINE_ENV = "NEXUS_MT5_OFFLINE"
+
+
+def offline() -> bool:
+    """True when ``NEXUS_MT5_OFFLINE`` is set (1/true/yes): never contact the terminal, use
+    the local caches only. ``mt5.initialize()`` would otherwise start a closed terminal, which
+    may log in with saved credentials."""
+    return os.environ.get(OFFLINE_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
 def _connect(terminal_path: str | None = None):
+    if offline():
+        raise MT5Unavailable(f"offline mode ({OFFLINE_ENV} is set): terminal not contacted")
     mt5 = _import_mt5()
     ok = mt5.initialize(terminal_path) if terminal_path else mt5.initialize()
     if not ok:

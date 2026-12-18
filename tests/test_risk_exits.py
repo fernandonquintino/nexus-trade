@@ -328,3 +328,13 @@ def test_futures_sharpe_uses_pnl_over_initial_capital():
     assert sharpe_ratio(daily["return_pct"])[0] > 0
     sharpe = summarize(result).set_index("metric").loc["Sharpe ratio", "value"]
     assert sharpe == pytest.approx(sharpe_ratio(base)[0])
+
+    # Per-month and annual figures scale the total by the period's length (21 sessions a
+    # month, 252 a year), without compounding: one contract whatever the equity.
+    values = summarize(result).set_index("metric")["value"]
+    net = result.trades["net_pnl"].sum()
+    months = 20 / 21
+    assert values["Net P&L per month"] == pytest.approx(net / months)
+    assert values["Return per month"] == pytest.approx(net / 10_000.0 / months)
+    assert values["Annualized return"] == pytest.approx(net / 10_000.0 * 252 / 20)
+    assert values["Trades per month"] == pytest.approx(20 / months)

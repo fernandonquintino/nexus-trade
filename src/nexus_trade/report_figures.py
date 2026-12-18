@@ -366,3 +366,24 @@ def sensitivity_chart(table: pd.DataFrame, colors: dict[str, str], xlabel: str, 
     _money_axis(ax)
     ax.legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
     return _save(fig, Path(path))
+
+
+def period_chart(table: pd.DataFrame, names: tuple[str, str], title: str, xlabel: str, path,
+                 percent: bool = True):
+    """Two periods side by side per configuration (grouped horizontal bars); ``table`` has one
+    row per configuration (index = label) and one column per period name."""
+    fig, ax = _figure(title, "", height=0.5 * len(table) + 1.6)
+    pos = np.arange(len(table))
+    height = 0.38
+    for k, (name, color) in enumerate(zip(names, (BLUE, ORANGE), strict=True)):
+        offset = (k - 0.5) * (height + 0.02)
+        ax.barh(pos + offset, table[name].fillna(0.0), height, color=color, label=name)
+    ax.axvline(0, color=INK_2, linewidth=1)
+    ax.set_yticks(pos, list(table.index))
+    ax.invert_yaxis()
+    ax.grid(axis="y", visible=False)
+    ax.set_xlabel(xlabel)
+    fmt = (lambda v, _: f"{v:.1%}") if percent else (lambda v, _: f"{v:,.0f}")
+    ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(fmt))
+    ax.legend(loc="lower right")
+    return _save(fig, Path(path))

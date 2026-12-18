@@ -20,7 +20,12 @@ Principles:
   trials is part of the record: large searches find good-looking settings by chance.
 * Grids are bounded presets, never the product of every parameter of every strategy. Risk exits
   and costs are a second stage, run only on configurations selected on development data.
-* The holdout split is evaluated only from a frozen selection file (``freeze_selection``).
+* Two periods: development (every grid and the selection) and holdout (evaluated once, only
+  from a frozen selection file written by ``freeze_selection``). No separate validation period:
+  nothing is chosen after the selection is frozen, so a third period would add no protection
+  and would halve the out-of-sample data.
+* Periods differ in length: compare per-month and annualized figures (``pnl_per_month``,
+  ``return_per_month``, ``annual_return``, ``trades_per_month``), not totals.
 """
 
 import hashlib
@@ -206,13 +211,12 @@ class Split:
 
 
 CALENDAR_SPLITS = (("development", "2022-01-01", "2024-12-31"),
-                   ("validation", "2025-01-01", "2025-12-31"),
-                   ("holdout", "2026-01-01", "2026-12-31"))
+                   ("holdout", "2025-01-01", "2026-12-31"))
 
 
 def chronological_splits(data: pd.DataFrame, boundaries=CALENDAR_SPLITS,
-                         proportions=(0.6, 0.2, 0.2)) -> dict[str, Split]:
-    """Development / validation / holdout periods adapted to the sessions in ``data``.
+                         proportions=(0.6, 0.4)) -> dict[str, Split]:
+    """Development / holdout periods adapted to the sessions in ``data``.
 
     The calendar boundaries are used when the data covers each of them (development needs its
     first month); otherwise the sessions are split chronologically in ``proportions``. Never
@@ -412,7 +416,9 @@ def save_grid(grid: GridResult, out_dir: str | Path = DEFAULT_EXPERIMENT_DIR) ->
 
 # --------------------------------------------------------------------------- analysis
 
-COMPARISON_COLUMNS = ["strategy", "slug", "timeframe", "status", "trades", "net_pnl",
+COMPARISON_COLUMNS = ["strategy", "slug", "timeframe", "slippage_points", "status", "trades",
+                      "trades_per_month", "net_pnl", "total_return", "pnl_per_month",
+                      "return_per_month", "annual_return",
                       "gross_pnl", "fees", "slippage", "sharpe", "sortino", "calmar",
                       "profit_factor", "win_rate", "payoff", "expectancy", "max_drawdown",
                       "profitable_months", "net_long", "net_short", "avg_duration_min"]
@@ -428,6 +434,26 @@ def comparison_table(results: pd.DataFrame, sort_by: str = "sharpe",
     table = results[columns].sort_values(sort_by, ascending=ascending, na_position="last")
     table.attrs["sorted_by"] = f"{sort_by} ({'ascending' if ascending else 'descending'})"
     return table.reset_index(drop=True)
+
+
+PERIOD_METRICS = ["trades_per_month", "pnl_per_month", "return_per_month", "annual_return",
+                  "sharpe", "profit_factor", "profitable_months", "max_drawdown_pct"]
+
+
+def period_comparison(first: pd.DataFrame, second: pd.DataFrame,
+                      names: tuple[str, str] = ("development", "holdout"),
+                      metrics: list[str] = PERIOD_METRICS) -> pd.DataFrame:
+    """Same configurations in two periods, side by side, on length-independent metrics.
+
+    Rows are matched on strategy, slug, bar size and slippage, in the order of ``first``;
+    columns are ``<metric>_<name>`` (e.g. ``return_per_month_holdout``). Totals (net P&L,
+    trades) grow with the period's length and are left out on purpose.
+    """
+    key = ["strategy", "slug", "timeframe", "slippage_points"]
+    a = first[key + metrics].rename(columns={m: f"{m}_{names[0]}" for m in metrics})
+    b = second[key + ["status"] + metrics].rename(
+        columns={m: f"{m}_{names[1]}" for m in metrics} | {"status": f"status_{names[1]}"})
+    return a.merge(b, on=key, how="left", validate="one_to_one")
 
 
 def heatmap_table(results: pd.DataFrame, value: str = "net_pnl",
@@ -515,7 +541,7 @@ def select_candidates(results: pd.DataFrame, rule: SelectionRule = SelectionRule
 
 def freeze_selection(candidates: pd.DataFrame, experiments: dict[str, Experiment],
                      path: str | Path, trials: int, note: str = "") -> Path:
-    """Write the selected configurations (by run_id) before any validation/holdout run."""
+    """Write the selected configurations (by run_id) before any holdout run."""
     payload = {
         "frozen_at": datetime.now().isoformat(timespec="seconds"),
         "rule": candidates.attrs.get("rule"),
@@ -534,10 +560,11 @@ def freeze_selection(candidates: pd.DataFrame, experiments: dict[str, Experiment
 
 def evaluate_frozen(path: str | Path, data: dict[str, pd.DataFrame], split: Split,
                     **kwargs) -> GridResult:
-    """Run a frozen selection on validation or holdout data - nothing is re-selected here."""
+    """Run a frozen selection on a later period (the holdout): nothing is re-selected here."""
     path = Path(path)
     if split.name == "development":
-        raise ValueError("frozen selections are evaluated on validation or holdout splits")
+        raise ValueError("frozen selections are evaluated on a later split (holdout), "
+                         "never on development")
     if not path.exists():
         raise FileNotFoundError(f"no frozen selection at {path}: run freeze_selection first")
     frozen = json.loads(path.read_text(encoding="utf-8"))

@@ -101,14 +101,32 @@ def sortino_ratio(daily_returns: pd.Series, target: float = 0.0):
                           f"{n} daily returns")
 
 
-def annualized_return(initial: float, final: float, sessions: int):
-    """Compound annual growth over ``sessions`` trading days (252 per year). (value, note)."""
+SESSIONS_PER_MONTH = TRADING_DAYS_PER_YEAR / 12  # 21: one "month" when normalizing periods
+
+
+def annualized_return(initial: float, final: float, sessions: int, compound: bool = True):
+    """Annual return over ``sessions`` trading days (252 per year). (value, note).
+
+    ``compound=False`` scales the total return linearly (fixed position size, e.g. one WIN
+    contract whatever the equity: gains are not reinvested, so compounding would overstate).
+    """
     if sessions < MIN_SHARPE_OBSERVATIONS:
         return None, f"needs >= {MIN_SHARPE_OBSERVATIONS} sessions (have {sessions})"
+    years = sessions / TRADING_DAYS_PER_YEAR
+    if not compound:
+        return (float((final - initial) / initial / years),
+                f"total return / {years:.2f} years ({sessions} sessions), not compounded "
+                "(fixed contracts)")
     if final <= 0:
         return None, "equity reached zero or below"
-    value = (final / initial) ** (TRADING_DAYS_PER_YEAR / sessions) - 1
+    value = (final / initial) ** (1 / years) - 1
     return float(value), f"compounded over {sessions} sessions, {TRADING_DAYS_PER_YEAR} per year"
+
+
+def per_month(total: float, sessions: int) -> float | None:
+    """``total`` spread over the period's length in months of 21 sessions (comparable across
+    periods of different length)."""
+    return None if sessions == 0 else float(total / (sessions / SESSIONS_PER_MONTH))
 
 
 def calmar_ratio(annual_return, max_dd_pct: float):
@@ -153,8 +171,15 @@ def summarize(result: BacktestResult, risk_free_rate: float = 0.0) -> pd.DataFra
     add("Financial", "Net P&L (after execution costs)", final - initial, "BRL", "before income tax")
     add("Financial", "Total return", (final - initial) / initial, "pct",
         "on the initial capital; futures are margined, so this depends on the capital chosen")
-    annual, annual_note = annualized_return(initial, final, len(daily))
+    fixed_size = cfg.instrument.is_margined
+    annual, annual_note = annualized_return(initial, final, len(daily), compound=not fixed_size)
     add("Financial", "Annualized return", annual, "pct", annual_note)
+    months_note = (f"over {len(daily)} sessions = {len(daily) / SESSIONS_PER_MONTH:.1f} months "
+                   f"of {SESSIONS_PER_MONTH:.0f} sessions; comparable across periods")
+    add("Financial", "Net P&L per month", per_month(final - initial, len(daily)), "BRL",
+        months_note)
+    add("Financial", "Return per month", per_month((final - initial) / initial, len(daily)),
+        "pct", "on the initial capital, " + months_note)
     add("Financial", "Average daily return", float(daily["return_pct"].mean()), "pct",
         f"mean over all {len(daily)} sessions in the period, including days without trades")
 
@@ -165,6 +190,8 @@ def summarize(result: BacktestResult, risk_free_rate: float = 0.0) -> pd.DataFra
         "no bar at/after the flatten time" if untradable else "")
     add("Trading", "Completed trades", n_trades, "count", "a reversal closes one trade and opens "
         "another")
+    add("Trading", "Trades per month", per_month(n_trades, len(daily)), "rate",
+        f"completed trades per {SESSIONS_PER_MONTH:.0f} sessions")
     fills = int((result.orders["status"] == "filled").sum())
     add("Trading", "Executions (filled orders)", fills, "count",
         "entries + exits; a reversal is one exit and one entry at the same open")
@@ -240,7 +267,10 @@ COMPACT_METRICS = {
     "Total estimated slippage": "slippage",
     "Total return": "total_return",
     "Annualized return": "annual_return",
+    "Net P&L per month": "pnl_per_month",
+    "Return per month": "return_per_month",
     "Completed trades": "trades",
+    "Trades per month": "trades_per_month",
     "Executions (filled orders)": "executions",
     "Win rate": "win_rate",
     "Profit factor": "profit_factor",

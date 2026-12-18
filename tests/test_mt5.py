@@ -173,3 +173,15 @@ def test_compare_sources_reports_alignment_and_differences():
     assert (row["bars_yahoo"], row["bars_mt5"], row["shared_bars"]) == (84, 72, 72)
     assert row["close_diff_median_pct"] == pytest.approx(1.0)
     assert row["volume_ratio_mt5_yahoo"] == pytest.approx(2.0)
+
+
+def test_offline_mode_never_initializes_the_terminal(monkeypatch):
+    from nexus_trade import mt5 as nm
+
+    def boom():
+        raise AssertionError("the terminal must not be contacted in offline mode")
+
+    monkeypatch.setenv(nm.OFFLINE_ENV, "1")
+    monkeypatch.setattr(nm, "_import_mt5", boom)
+    with pytest.raises(nm.MT5Unavailable, match="offline mode"):
+        nm._connect()

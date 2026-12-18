@@ -29,6 +29,7 @@ from nexus_trade.research import (
     experiments_for,
     freeze_selection,
     heatmap_table,
+    period_comparison,
     run_grid,
     run_id,
     select_candidates,
@@ -144,14 +145,13 @@ def test_split_isolation_no_pre_start_positions_or_pnl():
 def test_chronological_splits_follow_the_data():
     data = study_data()
     splits = chronological_splits(data)  # four sessions: proportional fallback
-    assert [s.name for s in splits.values()] == ["development", "validation", "holdout"]
+    assert [s.name for s in splits.values()] == ["development", "holdout"]
     ordered = list(splits.values())
     assert all(a.end < b.start for a, b in zip(ordered, ordered[1:], strict=False))
     calendar = pd.DataFrame({"session": pd.bdate_range("2022-01-03", "2026-12-16").date})
     splits = chronological_splits(calendar)
-    assert [str(s.start) for s in splits.values()] == ["2022-01-03", "2025-01-01",
-                                                         "2026-01-01"]
-    assert [str(s.end) for s in splits.values()] == ["2024-12-31", "2025-12-31",
+    assert [str(s.start) for s in splits.values()] == ["2022-01-03", "2025-01-01"]
+    assert [str(s.end) for s in splits.values()] == ["2024-12-31",
                                                        "2026-12-16"]  # clipped to the data
 
 
@@ -169,12 +169,12 @@ def test_selection_freeze_and_holdout_guard(tmp_path):
                             trials=grid.trials)
     frozen = json.loads(path.read_text())
     assert frozen["trials_on_development"] == 4
-    with pytest.raises(ValueError, match="validation or holdout"):
+    with pytest.raises(ValueError, match="never on development"):
         evaluate_frozen(path, {"5m": data}, split)
     with pytest.raises(FileNotFoundError):
         evaluate_frozen(tmp_path / "missing.json", {"5m": data},
                         Split("holdout", split.start, split.end))
-    rerun = evaluate_frozen(path, {"5m": data}, Split("validation", split.start, split.end),
+    rerun = evaluate_frozen(path, {"5m": data}, Split("holdout", split.start, split.end),
                             out_dir=None, progress=False)
     assert len(rerun.results) == len(chosen)
 
@@ -236,3 +236,53 @@ def test_zero_trade_run_has_undefined_ratios_not_zeros():
     assert summary["Profit factor"] is None
     assert summary["Win rate"] is None
     assert summary["Payoff ratio"] is None
+
+
+def test_period_comparison_matches_configurations_on_rate_metrics():
+    def frame(rows):
+        return pd.DataFrame(rows, columns=["strategy", "slug", "timeframe", "slippage_points",
+                                           "status", "net_pnl", "trades_per_month",
+                                           "pnl_per_month", "return_per_month",
+                                           "annual_return", "sharpe", "profit_factor",
+                                           "profitable_months", "max_drawdown_pct"])
+    dev = frame([["sma", "a", "5m", 2.5, "ok", 3600.0, 12.0, 100.0, 0.01, 0.12, 0.7, 1.2, 0.6,
+                  0.1],
+                 ["rsi", "b", "5m", 2.5, "ok", 900.0, 30.0, 25.0, 0.0025, 0.03, 0.2, 1.0, 0.5,
+                  0.2]])
+    hold = frame([["rsi", "b", "5m", 2.5, "ok", -470.0, 31.0, -20.0, -0.002, -0.024, -0.3,
+                   0.9, 0.4, 0.15],
+                  ["sma", "a", "5m", 2.5, "ok", 2350.0, 11.0, 100.0, 0.01, 0.12, 0.6, 1.2, 0.5,
+                   0.05]])
+    table = period_comparison(dev, hold)
+    assert list(table["slug"]) == ["a", "b"]  # order of the first period
+    assert list(table["pnl_per_month_holdout"]) == [100.0, -20.0]
+    assert "net_pnl_holdout" not in table  # totals depend on the period length
+
+
+def test_study_summary_with_holdout_section(tmp_path):
+    from types import SimpleNamespace
+
+    from nexus_trade.research import SelectionRule, StudyData
+    from nexus_trade.study_report import StudySummary, write_study_summary
+
+    data = study_data()
+    days = [pd.Timestamp(d).date() for d in DAYS]
+    dev, hold = Split("development", days[0], days[1]), Split("holdout", days[2], days[3])
+    exps = baseline_experiments(base())
+    frames = {"5m": data}
+    baseline = run_grid(exps, frames, dev, out_dir=None, progress=False, keep=lambda e: True)
+    later = run_grid(exps, frames, hold, out_dir=None, progress=False, keep=lambda e: True)
+    report = SimpleNamespace(summary=lambda: "synthetic data")
+    summary = StudySummary(
+        title="Synthetic study", symbol="TEST$N",
+        data={"5m": StudyData(data, report, None, [])},
+        splits={"development": dev, "holdout": hold}, evaluated=dev, baseline=baseline,
+        grids={}, candidates=baseline.results.iloc[:0].assign(score=[]),
+        rule=SelectionRule(), holdout_split=hold,
+        holdout={"Baselines": (baseline.results, later)})
+    path = write_study_summary(summary, tmp_path)
+    text = path.read_text(encoding="utf-8")
+    assert "## Holdout: 2026-10-07 to 2026-10-08" in text
+    assert "Return / month (dev) | Return / month (holdout)" in text
+    assert (tmp_path / "figures" / "baselines_per_month.png").exists()
+    assert (tmp_path / "figures" / "baselines_equity_5m.png").exists()

@@ -13,7 +13,7 @@ import pandas as pd
 
 from nexus_trade import report_figures as rf
 from nexus_trade.experiment import DEFAULT_REPORT_DIR, _fmt, _git_version, _table
-from nexus_trade.metrics import monthly_pnl
+from nexus_trade.metrics import SESSIONS_PER_MONTH, monthly_pnl
 from nexus_trade.research import (
     STRATEGY_ORDER,
     GridResult,
@@ -22,6 +22,7 @@ from nexus_trade.research import (
     StudyData,
     comparison_table,
     heatmap_table,
+    period_comparison,
 )
 
 STRATEGY_LABELS = {
@@ -52,14 +53,20 @@ class StudySummary:
     selection_file: Path | None = None
     assumptions: list[list[str]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # Holdout: section title -> (development results of the same configurations, holdout grid)
+    holdout_split: Split | None = None
+    holdout: dict[str, tuple[pd.DataFrame, GridResult]] = field(default_factory=dict)
 
 
 def _label(row) -> str:
     return f"{STRATEGY_LABELS.get(row['strategy'], row['strategy'])} {row['timeframe']}"
 
 
-def _metrics_table(table: pd.DataFrame, label_column: str = "slug") -> str:
-    cols = [("trades", "Trades", "count"), ("net_pnl", "Net P&L", "BRL"),
+def _metrics_table(table: pd.DataFrame, label_column: str = "slug",
+                   extra: list[tuple[str, str, str]] = ()) -> str:
+    cols = [*extra, ("trades", "Trades", "count"), ("net_pnl", "Net P&L", "BRL"),
+            ("total_return", "Return", "pct"), ("pnl_per_month", "Per month", "BRL"),
+            ("return_per_month", "% / month", "pct"),
             ("fees", "Fees", "BRL"), ("slippage", "Slippage", "BRL"),
             ("sharpe", "Sharpe", "ratio"), ("sortino", "Sortino", "ratio"),
             ("profit_factor", "Profit factor", "ratio"), ("win_rate", "Win rate", "pct"),
@@ -150,6 +157,65 @@ def _baseline_charts(s: StudySummary, directory: Path) -> list[tuple[str, Path]]
     return out
 
 
+PERIOD_COLUMNS = [("trades_per_month", "Trades / month", "rate"),
+                  ("pnl_per_month", "Net P&L / month", "BRL"),
+                  ("return_per_month", "Return / month", "pct"),
+                  ("annual_return", "Annualized", "pct"),
+                  ("sharpe", "Sharpe", "ratio"),
+                  ("profitable_months", "Months > 0", "pct"),
+                  ("max_drawdown_pct", "Max DD %", "pct")]
+
+
+def _period_table(table: pd.DataFrame, names: tuple[str, str]) -> str:
+    header = ["Configuration", "Bars"]
+    for _, label, _ in PERIOD_COLUMNS:
+        header += [f"{label} ({names[0][:3]})", f"{label} ({names[1]})"]
+    rows = []
+    for _, r in table.iterrows():
+        row = [f"`{r['slug']}`", r["timeframe"]]
+        for column, _, unit in PERIOD_COLUMNS:
+            for name in names:
+                value = r[f"{column}_{name}"]
+                row.append(_fmt(None if pd.isna(value) else value, unit))
+        rows.append(row)
+    return _table(header, rows)
+
+
+def _holdout_section(s: "StudySummary", directory: Path, image) -> list[str]:
+    split = s.holdout_split
+    names = ("development", split.name)
+    md = [f"## Holdout: {split.start} to {split.end}", "",
+          "Run once, after the selection was frozen in `selection.json`; nothing was chosen or "
+          "tuned on this period. The periods differ in length, so they are compared per month "
+          f"({SESSIONS_PER_MONTH:.0f} sessions) and per year, never on totals. Returns are on "
+          "the R$ 10,000 initial capital for one contract, not compounded.", ""]
+    for section, (dev_results, grid) in s.holdout.items():
+        table = period_comparison(dev_results, grid.results, names)
+        md += [f"### {section}", "", _period_table(table, names), ""]
+        chart = table.assign(label=[f"{STRATEGY_LABELS.get(r.strategy, r.strategy)} "
+                                    f"{r.timeframe} ({r.slug})" if len(table) > 7 else
+                                    f"{STRATEGY_LABELS.get(r.strategy, r.strategy)} "
+                                    f"{r.timeframe}" for r in table.itertuples()])
+        chart = chart.set_index("label")[[f"return_per_month_{n}" for n in names]]
+        chart.columns = list(names)
+        title = f"{section}: return per month, development vs {split.name}"
+        md += image(title, rf.period_chart(chart, names, title,
+                                           "average return per month (on R$ 10,000)",
+                                           directory / f"{_stem(section)}_per_month.png"))
+        md += [f"#### {section}: {split.name} totals ({split.start} to {split.end})", "",
+               _metrics_table(comparison_table(grid.results)), ""]
+        kept = {r.run_id: r for r in grid.results.itertuples() if r.run_id in grid.artifacts}
+        for tf in sorted({r.timeframe for r in kept.values()}):
+            equity = {STRATEGY_LABELS[r.strategy]: grid.artifacts[rid]["daily"]["end_equity"]
+                      for rid, r in kept.items() if r.timeframe == tf}
+            initial = next(iter(grid.artifacts.values()))["result"].config.initial_capital
+            title = f"Equity at session close, {split.name}, {tf} bars, one contract"
+            md += image(title, rf.equity_comparison_chart(
+                equity, STRATEGY_COLORS, initial, title,
+                directory / f"{_stem(section)}_equity_{tf}.png"))
+    return md
+
+
 def _risk_heatmap(grid: GridResult, title: str, path: Path) -> Path | None:
     results = grid.results.copy()
     for column in ("stop_loss_points", "take_profit_points"):
@@ -186,14 +252,19 @@ def write_study_summary(s: StudySummary, directory: str | Path) -> Path:
     md = [f"# {s.title}", ""]
     md += [_table(["", ""], [
         ["Instrument", s.symbol],
-        ["Evaluated period", f"{s.evaluated.name}: {s.evaluated.start} to {s.evaluated.end}"],
+        ["Selection period", f"{s.evaluated.name}: {s.evaluated.start} to {s.evaluated.end}"],
+        ["Holdout", "not evaluated" if s.holdout_split is None else
+         f"{s.holdout_split.start} to {s.holdout_split.end}, frozen selection only"],
         ["Configurations run (trials)", f"{trials:,}"],
         ["Generated", f"{datetime.now():%Y-%m-%d %H:%M} by `nexus_trade.study_report`, "
                       f"code {_git_version()}"],
     ], align="ll"), ""]
-    md += ["> Research diagnostics, not evidence of profitability. Every number below comes from "
-           "the development period only; the validation and holdout periods were not evaluated. "
-           "With this many trials some configurations look good by chance alone.", ""]
+    scope = ("the development period only; the holdout was not evaluated"
+             if s.holdout_split is None else
+             "the development period, except the holdout section, which ran the frozen "
+             "selection once")
+    md += ["> Research diagnostics, not evidence of profitability. Every number comes from "
+           f"{scope}. With this many trials some configurations look good by chance alone.", ""]
 
     md += ["## Data and periods", ""]
     rows = []
@@ -203,10 +274,21 @@ def write_study_summary(s: StudySummary, directory: str | Path) -> Path:
                      f"{sessions[0]} to {sessions[-1]}",
                      "yes" if "contract" in d.data.columns else "no"])
     md += [_table(["Bars", "Clean bars", "Sessions", "Coverage", "Roll metadata"], rows), ""]
-    split_rows = [[sp.name, str(sp.start), str(sp.end),
-                   "evaluated here" if sp.name == s.evaluated.name else "not evaluated"]
-                  for sp in s.splits.values()]
-    md += [_table(["Split", "Start", "End", "Status"], split_rows, align="llll"), ""]
+    first = next(iter(s.data.values())).data
+    all_sessions = pd.Series(sorted(set(first["session"])))
+    split_rows = []
+    for sp in s.splits.values():
+        n = int(all_sessions.between(sp.start, sp.end).sum())
+        if sp.name == s.evaluated.name:
+            use = "grids, selection and stage 2"
+        elif s.holdout_split is not None and sp.name == s.holdout_split.name:
+            use = "frozen selection, run once"
+        else:
+            use = "not evaluated"
+        split_rows.append([sp.name, str(sp.start), str(sp.end), f"{n:,}",
+                           f"{n / SESSIONS_PER_MONTH:.1f}", use])
+    md += [_table(["Split", "Start", "End", "Sessions", f"Months ({SESSIONS_PER_MONTH:.0f} "
+                   "sessions)", "Use"], split_rows, align="lllrrl"), ""]
     for tf, d in s.data.items():
         md += [f"Data checks, {tf} bars:", "", "```text", d.report.summary(), "```", ""]
         md += [f"> {note}" for note in d.notes]
@@ -243,7 +325,7 @@ def write_study_summary(s: StudySummary, directory: str | Path) -> Path:
             md += [f"### {STRATEGY_LABELS[strategy]}", "",
                    _metrics_table(comparison_table(rows)), ""]
 
-    md += ["## Candidates (development only, not validated)", "",
+    md += ["## Candidates (selected on development only)", "",
            f"Rule: eligible runs have status `ok`, at least {s.rule.min_trades} trades and a "
            f"share of profitable months of at least {s.rule.min_profitable_months:.0%}. Score = "
            f"median `{s.rule.metric}` of the configuration and its neighbours one step away on "
@@ -259,12 +341,18 @@ def write_study_summary(s: StudySummary, directory: str | Path) -> Path:
                       [[f"`{r.slug}`", r.timeframe, f"{r.score:.2f}"]
                        for r in table.itertuples()]), ""]
     if s.selection_file is not None:
-        md += [f"Frozen selection for later validation: `{s.selection_file.name}` (written "
-               "before any validation or holdout run).", ""]
+        md += [f"Frozen selection: `{s.selection_file.name}` (written before any holdout "
+               "run).", ""]
 
     for section, grid in s.stage2.items():
-        md += [f"## {section}", "", _metrics_table(comparison_table(grid.results)), ""]
         results = grid.results
+        if results["slippage_points"].nunique() > 1:
+            table = comparison_table(results).sort_values(["slug", "slippage_points"])
+            table_md = _metrics_table(table, extra=[("slippage_points", "Slippage (points)",
+                                                     "ratio")])
+        else:
+            table_md = _metrics_table(comparison_table(results))
+        md += [f"## {section}", "", table_md, ""]
         if results["stop_loss_points"].nunique(dropna=False) > 1 and \
                 results["take_profit_points"].nunique(dropna=False) > 1:
             path = _risk_heatmap(grid, section, figures / f"{_stem(section)}.png")
@@ -281,6 +369,8 @@ def write_study_summary(s: StudySummary, directory: str | Path) -> Path:
                                         section, figures / f"{_stem(section)}.png")
             md += image(section, path)
 
+    if s.holdout_split is not None and s.holdout:
+        md += _holdout_section(s, figures, image)
     md += ["## Caveats", ""] + [f"- {n}" for n in s.notes] + [""]
     path = directory / "summary.md"
     path.write_text("\n".join(md), encoding="utf-8")

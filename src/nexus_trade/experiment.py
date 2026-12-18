@@ -394,6 +394,8 @@ def _fmt(value, unit: str = "") -> str:
         return f"{value:.2f}"
     if unit == "count":
         return f"{int(value):,}"
+    if unit == "rate":
+        return f"{value:,.1f}"
     if unit == "duration":
         total = int(pd.Timedelta(value).total_seconds())
         return f"{total // 3600}h {total % 3600 // 60:02d}m"
