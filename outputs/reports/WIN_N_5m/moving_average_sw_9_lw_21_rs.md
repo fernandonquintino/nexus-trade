@@ -10,23 +10,37 @@
 | Strategy | `moving_average_crossover` (report `moving_average_sw_9_lw_21_rs`) |
 | Net P&L before tax | R$ -2,420.50 |
 | Net P&L after tax | R$ -2,712.31 |
-| Generated | 2026-12-17 19:33 by `nexus_trade.write_report`, code 64505f3 |
+| Generated | 2026-12-17 21:42 by `nexus_trade.write_report`, code 40ce6c9 |
 
 ## Strategy
 
-Simple moving-average crossover on bar closes. A short SMA (`short_window` bars) and a
-long SMA (`long_window` bars) are computed on the close. When the short SMA crosses
-above the long SMA the signal is +1 (go long); when it crosses below, -1 (go short on
-instruments that allow it, such as WIN; exit the long on cash equities). A cross needs
-both averages defined at the previous and the current bar. With `reset_each_session`
-the averages restart every session, so the first `long_window` bars of each day give
-no signal and overnight gaps or futures contract rolls cannot create false crosses.
+    Simple moving-average crossover on bar closes (trend following). A short SMA
+    (`short_window` bars) and a long SMA (`long_window` bars) are computed on the close.
+    When the short SMA crosses above the long SMA the signal is +1 (go long); when it
+    crosses below, -1 (go short on instruments that allow it, such as WIN, reversing an
+    open long; exit the long on cash equities). Exit: the opposite cross, or the session
+    close.
+
+A cross needs both averages defined at the previous and the current bar, in the same
+segment. Equality rule (default): the sign of short minus long is tracked and a tie keeps
+the last nonzero sign, so only a real change of direction signals (+,0,+ gives nothing).
+`legacy_equality` restores the rule used until December 2026, where a tie counted as
+"below" (+,0,+ gave a cross down and a cross up).
+
+By default the averages run over consecutive bars across sessions, so bars before the
+backtest start warm them up. With `reset_each_session` they restart every session (the first
+`long_window` bars of each day give no signal, so overnight gaps cannot create crosses); with
+`reset_on_roll` they restart only when a continuous futures series changes contract (needs
+roll metadata). Windows count observed bars, not clock time: 9/21 on 5-minute bars is
+nominally 45/105 minutes, longer across a session boundary or missing bars.
 
 | Parameter | Value |
 | --- | --- |
 | `short_window` | `9` |
 | `long_window` | `21` |
 | `reset_each_session` | `True` |
+| `reset_on_roll` | `False` |
+| `legacy_equality` | `False` |
 
 ## Assumptions
 
@@ -41,9 +55,12 @@ no signal and overnight gaps or futures contract rolls cannot create false cross
 | Exchange fee per side | R$ 0.25 per contract | derived from B3 fee rules; matches Clear's table (R$ 0.50 round trip) |
 | Brokerage per side | R$ 0.00 per contract | Clear cost table (user-provided) |
 | Slippage per side | 0.5 tick = 2.5 points | estimated: WING27 spread was 1 tick in 95% of quotes (2026-12-17) |
-| Entry cutoff / forced flatten | 17:30 / 18:00 | user setting |
+| Entry cutoff / forced flatten | 55 / 25 minutes before each session's official close (e.g. 17:30 / 18:00 on an 18:25 close) | user setting |
 | Broker forced close (zeragem) | off | Clear cost table: R$ 20.00 per contract |
 | Fills | next bar open, slippage against the trade | engine rule (no look-ahead) |
+| Entries | reversals allowed | strategy definition |
+| Stop loss / take profit | off | user setting or strategy baseline |
+| Maximum holding time | off | user setting |
 | Income tax | 20% of monthly net day-trade profit, losses carried | IN RFB 1.585/2015 |
 | IRRF (withheld) | 1% of each profitable session, credited | IN RFB 1.585/2015 |
 
@@ -66,7 +83,7 @@ Note: MetaTrader 5 data: history depth depends on the broker server and on the t
 Note: Stock history on broker MT5 servers can be dividend-adjusted (Clear's is): bars before the latest ex-date are scaled below the prices actually traded, and the scale changes at each new ex-date. Intraday % returns are unaffected; lot sizing and fixed BRL costs are. Futures series such as WIN$N are unadjusted.
 Note: Fetched 15,889 bars from the MT5 terminal (server_tz='America/Sao_Paulo', volume='real').
 Note: Symbol WIN$N: IBOVESPA MINI - Por Liquidez (WING27) - Sem Ajustes; lot (volume_min/step) 1/1; digits 0; currency BRL.
-Note: Local cache WIN$N_5m.parquet: 15,889 bars, 2026-05-27 -> 2026-12-16.
+Note: Local cache WIN$N_5m.parquet: 138,641 bars, 2021-12-17 -> 2026-12-16.
 
 Requested period: 2026-06-01 -> 2026-12-16
 Sessions with data in the period: 138 (2026-06-01 -> 2026-12-16)
@@ -95,27 +112,36 @@ Contract rolls of the continuous series in the loaded window (positions are flat
 | Financial | Total transaction costs (fees) | R$ 287.50 |  |
 | Financial | Total estimated slippage | R$ 575.00 |  |
 | Financial | Net P&L (after execution costs) | R$ -2,420.50 | before income tax |
-| Financial | Total return | -24.20% |  |
+| Financial | Total return | -24.20% | on the initial capital; futures are margined, so this depends on the capital chosen |
+| Financial | Annualized return | -39.71% | compounded over 138 sessions, 252 per year |
 | Financial | Average daily return | -0.16% | mean over all 138 sessions in the period, including days without trades |
 | Trading | Period | 2026-06-01 -> 2026-12-16 |  |
 | Trading | Trading days (sessions) | 138 |  |
 | Trading | Sessions skipped (incomplete data) | 0 |  |
-| Trading | Completed trades | 575 |  |
+| Trading | Completed trades | 575 | a reversal closes one trade and opens another |
+| Trading | Executions (filled orders) | 1,150 | entries + exits; a reversal is one exit and one entry at the same open |
 | Trading | Long trades | 283 | net R$ -1,387.50 |
 | Trading | Short trades | 292 | net R$ -1,033.00 |
+| Trading | Net P&L long | R$ -1,387.50 | after costs |
+| Trading | Net P&L short | R$ -1,033.00 | after costs |
 | Trading | Winning trades | 228 | net P&L > 0 |
 | Trading | Losing trades | 347 | net P&L < 0 |
 | Trading | Win rate | 39.65% |  |
 | Trading | Average winning trade | R$ 98.87 |  |
 | Trading | Average losing trade | R$ -71.94 |  |
-| Trading | Average net P&L per trade | R$ -4.21 |  |
+| Trading | Average net P&L per trade | R$ -4.21 | expectancy per trade, after costs |
+| Trading | Payoff ratio | 1.37 | mean win / \|mean loss\| |
 | Trading | Largest winning trade | R$ 1,082.50 |  |
 | Trading | Largest losing trade | R$ -682.50 |  |
 | Trading | Profit factor | 0.90 | sum of wins / \|sum of losses\| |
-| Trading | Average trade duration | 1h 22m |  |
+| Trading | Average trade duration | 1h 22m | entry fill to exit fill |
+| Trading | Exits by reason | signal 485, session_close 90 |  |
 | Risk | Maximum drawdown | R$ 6,009.50 | peak-to-trough on bar-close equity |
 | Risk | Maximum drawdown (%) | 44.55% | relative to the running peak |
-| Risk | Sharpe ratio | -0.88 | annualized (sqrt 252), 138 daily returns, risk-free rate 0.00%/yr; short samples are unreliable |
+| Risk | Sharpe ratio | -0.91 | daily P&L over the initial capital (fixed contracts); annualized (sqrt 252), 138 daily returns, risk-free rate 0.00%/yr; short samples are unreliable |
+| Risk | Sortino ratio | -1.16 | daily P&L over the initial capital (fixed contracts); annualized (sqrt 252), target 0%, 138 daily returns |
+| Risk | Calmar ratio | -0.89 | annualized return / max drawdown (%) |
+| Risk | Profitable months | 42.86% | share of the 7 months with data, months without trades included |
 | Risk | Profitable trading days | 48.55% | share of the 138 days with at least one trade |
 | Risk | Time in market | 61.06% | share of bars ending with an open position |
 

@@ -165,7 +165,10 @@ def test_moving_average_reset_each_session_ignores_previous_session():
     second = win_session(day=DAY2, price=110_000.0)  # a roll-like jump between sessions
     data = pd.concat([first, second])
     close = data.columns.get_loc("close")
-    data.iloc[N_WIN + 20:, close] = 110_500.0  # a real rise after the warm-up...
+    # Day 1 ends in a downtrend (short SMA below long), so the jump reads as a cross up.
+    data.iloc[N_WIN - 10:N_WIN, close] = [99_990.0 - 5 * k for k in range(10)]
+    data.iloc[N_WIN + 8:N_WIN + 20, close] = [109_995.0 - 5 * k for k in range(12)]  # a dip,
+    data.iloc[N_WIN + 20:, close] = 110_500.0  # then a real rise after the warm-up...
     data.iloc[N_WIN + 30:, close] = 109_000.0  # ...and a real dip
     carried = moving_average_crossover(data, 3, 5)
     reset = moving_average_crossover(data, 3, 5, reset_each_session=True)

@@ -8,6 +8,9 @@ A strategy is a plain function ``strategy(data, **params) -> DataFrame`` that:
   allows it (e.g. WIN futures) or exit long otherwise (cash equities), ``0`` = nothing.
   A strategy may instead return a ``target`` column (+1 long, -1 short, 0 flat, NaN = keep)
   to express "exit to flat" explicitly; the engine then ignores ``signal``.
+  Optional boolean ``exit_long`` / ``exit_short`` columns close only a position of that
+  direction (mean reversion: "exit the long when price is back at the mean"); an exit takes
+  priority over an entry on the same bar, so exits never reverse implicitly.
 * uses, for the value at bar *t*, only information available at the close of bar *t*.
 
 Strategies know nothing about orders, sizing, costs or capital: the backtesting engine
@@ -35,6 +38,12 @@ class StrategySpec:
     slug_prefix:   start of report file names (``moving_average``).
     description:   plain-language description of the rules, used in reports.
     abbreviations: parameter name -> short label used in report file names.
+    execution:     engine rules this strategy is defined with, used as ``Experiment`` defaults:
+                   ``entries_only_when_flat``, ``max_entries_per_session``,
+                   ``stop_loss_points``, ``take_profit_points``, ``max_holding_minutes``.
+    min_bars:      (resolved params, bar length in minutes) -> bars a session needs up to and
+                   including its first possible signal bar, when indicators restart every
+                   session (feasibility checks); None = no such limit.
     """
 
     name: str
@@ -42,15 +51,26 @@ class StrategySpec:
     slug_prefix: str
     description: str
     abbreviations: dict[str, str] = field(default_factory=dict)
+    execution: dict = field(default_factory=dict)
+    min_bars: Callable[[dict, int], int | None] | None = None
 
 
 STRATEGIES: dict[str, Strategy] = {}
 SPECS: dict[str, StrategySpec] = {}
 
 
+EXECUTION_KEYS = {"entries_only_when_flat", "max_entries_per_session", "stop_loss_points",
+                  "take_profit_points", "max_holding_minutes"}
+
+
 def register(name: str, slug_prefix: str, description: str,
-             abbreviations: dict[str, str] | None = None) -> Callable[[Strategy], Strategy]:
+             abbreviations: dict[str, str] | None = None, execution: dict | None = None,
+             min_bars: Callable[[dict, int], int | None] | None = None,
+             ) -> Callable[[Strategy], Strategy]:
     """Decorator: register a strategy function under ``name``."""
+    unknown = set(execution or {}) - EXECUTION_KEYS
+    if unknown:
+        raise ValueError(f"strategy {name!r}: unknown execution settings {sorted(unknown)}")
     def decorator(func: Strategy) -> Strategy:
         if name in SPECS and SPECS[name].func is not func:
             raise ValueError(f"strategy {name!r} is already registered")
@@ -60,7 +80,7 @@ def register(name: str, slug_prefix: str, description: str,
         if missing:
             raise ValueError(f"strategy {name!r}: no abbreviation for parameters {missing}")
         SPECS[name] = StrategySpec(name, func, slug_prefix, inspect.cleandoc(description),
-                                   abbreviations_)
+                                   abbreviations_, dict(execution or {}), min_bars)
         STRATEGIES[name] = func
         return func
     return decorator
@@ -127,6 +147,9 @@ def run_strategy(strategy: str | Strategy, data: pd.DataFrame, params: dict) -> 
         raise ValueError("signal values must be -1, 0 or 1")
     if "target" in out.columns and not out["target"].dropna().isin([-1, 0, 1]).all():
         raise ValueError("target values must be -1, 0, 1 or NaN")
+    for column in ("exit_long", "exit_short"):
+        if column in out.columns and (out[column].dtype != bool):
+            raise ValueError(f"{column} must be a boolean column")
     return out
 
 

@@ -28,10 +28,41 @@ Execution model (also documented in README "Execution assumptions"):
    Margin-traded: ``contracts`` (default one lot), reduced to what the margin per contract
    allows within ``equity * capital_allocation``. Cash moves only by realized P&L and fees.
 7. Bars before ``start`` only warm up indicators: no orders, no portfolio rows.
+   Both times can instead be set relative to each session's official close
+   (``entry_cutoff_before_close`` / ``flatten_before_close``, in minutes; needs the
+   ``session_close`` column from ``prepare_data``): sessions with different hours (e.g. WIN
+   closing at 17:55 in 2022-2023 summers) then keep the same rules relative to their close.
 8. Optional broker forced close (Clear's "zeragem compulsoria"): if ``broker_close_time`` is set
    and ``flatten_time`` is at or after it, the broker is the one closing the position, so each
    ``session_close`` exit also pays ``forced_close_fee_per_unit`` per share/contract
    (exit reason ``broker_forced_close``). Off by default: the strategy flattens itself first.
+
+Strategy output (see ``nexus_trade.strategies.registry``): ``signal`` or ``target`` per bar, plus
+optional boolean ``exit_long`` / ``exit_short`` columns. At a bar's close, in this order:
+
+a. an ``exit_long`` (``exit_short``) that applies to the open long (short) position closes it;
+   any entry on the same bar is ignored (no implicit reversal);
+b. otherwise the target applies: same side = nothing (no pyramiding), 0 = close, the other side
+   = reverse (exit N units and enter N units at the same open: 2N traded, costs on all of them);
+c. ``entries_only_when_flat``: a long/short target while a position is open is ignored;
+d. ``max_entries_per_session``: counts FILLED entries; one more entry is cancelled with a reason
+   (a reversal then only exits).
+
+Risk exits (all ``None`` = disabled), checked on every bar while a position is open, the entry
+bar included (its whole high/low range comes after the entry at its open):
+
+* ``max_holding_minutes``: market exit at the open of the first bar starting at least that long
+  after the entry fill (exit reason ``max_holding``);
+* ``stop_loss_points`` / ``take_profit_points``: levels measured from the entry FILL price and
+  rounded to the instrument tick away from the entry (a slightly wider stop and target: the
+  conservative side). A bar opening beyond a level fills at that open (stop-market order: the
+  gap is paid; take-profit limit: the better open). Otherwise a touch of the bar's low/high fills
+  at the level. Adverse slippage applies to every execution, risk exits included. When both
+  levels are inside one bar, OHLC cannot tell which came first: the stop is assumed (worst case)
+  and the trade is flagged ``ambiguous_exit``.
+
+Per bar the order is: pending market order at the open -> holding-time exit -> session flatten
+-> intrabar stop/target -> mark to market at the close -> decision for the next bar.
 """
 
 import math
@@ -90,10 +121,29 @@ class BacktestConfig:
     end: date | str | None = None
     entry_cutoff: time | str = "16:30"
     flatten_time: time | str = "16:45"
+    # Relative alternatives (minutes before each session's official close); override the above.
+    entry_cutoff_before_close: int | None = None
+    flatten_before_close: int | None = None
     instrument: Instrument = CASH_EQUITY
     contracts: int | None = None  # margin-traded only; None: one lot
     forced_close_fee_per_unit: float = 0.0  # e.g. Clear's R$ 20.00 per contract
     broker_close_time: time | str | None = None  # the broker's forced-close cut-off
+    stop_loss_points: float | None = None  # price units from the entry fill; None = no stop
+    take_profit_points: float | None = None  # price units from the entry fill; None = no target
+    max_holding_minutes: float | None = None  # None = hold until a signal or the session close
+    max_entries_per_session: int | None = None  # filled entries; None = unlimited
+    entries_only_when_flat: bool = False  # ignore long/short targets while a position is open
+    # Research runs set False: the requested contracts trade whatever the equity (it may go
+    # negative); capital is then measured afterwards (metrics.capital_metrics).
+    enforce_margin: bool = True
+    # Session rules on REALIZED P&L, checked when an entry would fill (exits filling at the
+    # same open count first): no new entry once the day's net <= -daily_loss_limit, or after
+    # max_consecutive_losses losing trades in a row that day. Open positions run normally.
+    daily_loss_limit: float | None = None
+    max_consecutive_losses: int | None = None
+    # Deduct IRRF (session end) and DARF (due date) from cash during the run, so later margin
+    # checks see them (executable after-tax runs). Refunds are never cash.
+    taxes_in_cash: bool = False
 
     def __post_init__(self):
         if self.initial_capital <= 0:
@@ -104,10 +154,32 @@ class BacktestConfig:
             raise ValueError("lot_size must be a positive integer")
         if _as_time(self.entry_cutoff) > _as_time(self.flatten_time):
             raise ValueError("entry_cutoff must not be later than flatten_time")
+        relative = (self.entry_cutoff_before_close, self.flatten_before_close)
+        if (relative[0] is None) != (relative[1] is None):
+            raise ValueError("set both entry_cutoff_before_close and flatten_before_close")
+        if relative[0] is not None:
+            if min(relative) < 0:
+                raise ValueError("minutes before the close must be non-negative")
+            if relative[0] < relative[1]:
+                raise ValueError("the entry cutoff must not be later than the flatten time")
         if self.forced_close_fee_per_unit < 0:
             raise ValueError("forced_close_fee_per_unit must be non-negative")
         if self.forced_close_fee_per_unit > 0 and self.broker_close_time is None:
             raise ValueError("forced_close_fee_per_unit needs broker_close_time")
+        for name in ("stop_loss_points", "take_profit_points", "max_holding_minutes"):
+            value = getattr(self, name)
+            if value is not None and not value > 0:
+                raise ValueError(f"{name} must be positive (use None to disable it)")
+        if self.daily_loss_limit is not None and not self.daily_loss_limit > 0:
+            raise ValueError("daily_loss_limit must be positive (use None to disable it)")
+        if self.max_consecutive_losses is not None and (
+                not isinstance(self.max_consecutive_losses, int)
+                or self.max_consecutive_losses < 1):
+            raise ValueError("max_consecutive_losses must be a positive integer or None")
+        if self.max_entries_per_session is not None and (
+                not isinstance(self.max_entries_per_session, int)
+                or self.max_entries_per_session < 1):
+            raise ValueError("max_entries_per_session must be a positive integer or None")
         if self.contracts is not None:
             if not self.instrument.is_margined:
                 raise ValueError("contracts applies to margin-traded instruments only")
@@ -118,6 +190,10 @@ class BacktestConfig:
     @property
     def lot(self) -> int:
         return self.lot_size if self.lot_size is not None else self.instrument.lot_size
+
+    @property
+    def relative_session_times(self) -> bool:
+        return self.flatten_before_close is not None
 
     @property
     def broker_closes(self) -> bool:
@@ -158,6 +234,51 @@ def _margin_quantity(budget: float, wanted: int, margin_per_unit: float, lot_siz
         return 0
     fits = math.floor(budget / margin_per_unit / lot_size) * lot_size
     return min(wanted, fits)
+
+
+def round_to_tick(price: float, tick: float, direction: int) -> float:
+    """Round ``price`` to a multiple of ``tick``: down if direction < 0, up if > 0."""
+    steps = price / tick
+    steps = math.floor(steps + 1e-9) if direction < 0 else math.ceil(steps - 1e-9)
+    return round(steps * tick, 10)
+
+
+def risk_levels(entry_price: float, side: int, config: "BacktestConfig",
+                stop_points: float | None = None,
+                target_points: float | None = None) -> tuple[float, float]:
+    """(stop, target) for a position entered at ``entry_price``; NaN where disabled.
+
+    ``stop_points`` / ``target_points`` (from the signals' optional columns of the same name,
+    at the entry signal bar) override the config for this entry; NaN means "use the config",
+    infinity means "none for this entry". Both are rounded to the tick away from the entry (a
+    wider stop and a farther target).
+    """
+    tick = config.instrument.tick_size
+    if stop_points is None or np.isnan(stop_points):
+        stop_points = config.stop_loss_points
+    if target_points is None or np.isnan(target_points):
+        target_points = config.take_profit_points
+    stop = target = np.nan
+    if stop_points is not None and np.isfinite(stop_points):
+        stop = round_to_tick(entry_price - side * stop_points, tick, -side)
+    if target_points is not None and np.isfinite(target_points):
+        target = round_to_tick(entry_price + side * target_points, tick, side)
+    return stop, target
+
+
+def exit_masks(signals: pd.Series | pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Boolean ``exit_long`` / ``exit_short`` arrays (all False when the columns are absent)."""
+    n = len(signals)
+    masks = []
+    for name in ("exit_long", "exit_short"):
+        if isinstance(signals, pd.DataFrame) and name in signals.columns:
+            column = signals[name]
+            if column.isna().any():
+                raise ValueError(f"{name} must not contain missing values")
+            masks.append(column.astype(bool).to_numpy())
+        else:
+            masks.append(np.zeros(n, dtype=bool))
+    return masks[0], masks[1]
 
 
 def to_targets(signals: pd.Series | pd.DataFrame, allow_short: bool) -> pd.Series:
@@ -202,12 +323,31 @@ def run_backtest(
     n = len(data)
     sessions = data["session"].to_numpy()
     opens = data["open"].to_numpy(dtype=float)
+    highs = data["high"].to_numpy(dtype=float)
+    lows = data["low"].to_numpy(dtype=float)
     closes = data["close"].to_numpy(dtype=float)
     tgt = targets.to_numpy(dtype=float)
+    exit_long, exit_short = exit_masks(signals)
+    level_columns = {name: (signals[name].to_numpy(dtype=float)
+                            if isinstance(signals, pd.DataFrame) and name in signals.columns
+                            else None) for name in ("stop_points", "target_points")}
+    has_levels = (config.stop_loss_points is not None or config.take_profit_points is not None
+                  or any(v is not None for v in level_columns.values()))
+    max_hold = (pd.Timedelta(minutes=config.max_holding_minutes)
+                if config.max_holding_minutes is not None else None)
     minute = np.asarray(ts.hour * 60 + ts.minute)
     timeframe = infer_timeframe(data)
-    cutoff_min = _minutes(_as_time(config.entry_cutoff))
-    flatten_min = _minutes(_as_time(config.flatten_time))
+    if config.relative_session_times:
+        if "session_close" not in data.columns:
+            raise ValueError("session times relative to the close need the 'session_close' "
+                             "column from prepare_data")
+        close_ts = pd.DatetimeIndex(data["session_close"])
+        close_min = np.asarray(close_ts.hour * 60 + close_ts.minute)
+        cutoff_min = close_min - config.entry_cutoff_before_close
+        flatten_min = close_min - config.flatten_before_close
+    else:
+        cutoff_min = np.full(len(data), _minutes(_as_time(config.entry_cutoff)))
+        flatten_min = np.full(len(data), _minutes(_as_time(config.flatten_time)))
     start = pd.Timestamp(config.start).date() if config.start else sessions[0]
     end = pd.Timestamp(config.end).date() if config.end else sessions[-1]
     in_period = (sessions >= start) & (sessions <= end)
@@ -219,10 +359,28 @@ def run_backtest(
     last_of_session = np.append(sessions[1:] != sessions[:-1], True)
 
     cash = float(config.initial_capital)
+    tax = due_dates = None
+    if config.taxes_in_cash:
+        from nexus_trade.taxes import TaxAccount, darf_due_dates
+        tax = TaxAccount()
+        due_dates = darf_due_dates(sorted(set(sessions[in_period])))
+    month_of = {d: pd.Period(d, "M") for d in set(sessions[in_period])}
+    session_net: dict = {}  # session -> realized net
+    losing_streak: dict = {}  # session -> consecutive losing trades
+    cum_taxes = 0.0
     position: dict | None = None
     pending: dict | None = None
     realized = cum_fees = cum_slippage = 0.0
-    rows, trades, orders = [], [], []
+    trades, orders = [], []
+    # Portfolio columns, one value per bar in the period (arrays: no per-bar objects).
+    period_index = np.flatnonzero(in_period)
+    row_of = np.full(n, -1)
+    row_of[period_index] = np.arange(len(period_index))
+    book = {name: np.zeros(len(period_index)) for name in (
+        "cash", "quantity", "position_value", "unrealized_pnl", "realized_pnl", "cum_fees",
+        "cum_slippage", "cum_taxes", "adverse")}
+    ts_ns = ts.as_unit("ns").asi8  # nanoseconds, whatever the index resolution
+    entries_filled: dict = {}  # session -> filled entries
 
     def current_side() -> int:
         return position["side"] if position else FLAT
@@ -245,33 +403,48 @@ def run_backtest(
     def cancel(signal_index: int, side: int, reason: str) -> None:
         orders.append({
             "signal_time": ts[signal_index], "side": side_name(side), "action": "entry",
-            "status": "cancelled", "reason": reason, "fill_time": pd.NaT, "quantity": 0,
-            "bar_open": np.nan, "fill_price": np.nan, "fees": 0.0, "slippage_cost": 0.0,
+            "status": "cancelled", "reason": reason, "order_type": "market",
+            "fill_time": pd.NaT, "quantity": 0, "bar_open": np.nan, "reference_price": np.nan,
+            "fill_price": np.nan, "fees": 0.0, "slippage_cost": 0.0,
         })
 
     def fill(i: int, side: int, quantity: int, action: str, reason: str,
-             signal_index: int | None) -> dict:
+             signal_index: int | None, reference: float | None = None,
+             order_type: str = "market") -> dict:
+        """Execute at ``reference`` (default: the bar open) with adverse slippage and fees."""
         nonlocal cum_fees, cum_slippage
-        price = costs.fill_price(opens[i], side)
+        reference = opens[i] if reference is None else reference
+        price = costs.fill_price(reference, side)
         fees = costs.fees(quantity * price * mult, quantity)
-        slippage = quantity * abs(price - opens[i]) * mult
+        slippage = quantity * abs(price - reference) * mult
         cum_fees += fees
         cum_slippage += slippage
         order = {
             "signal_time": ts[signal_index] if signal_index is not None else pd.NaT,
             "side": side_name(side), "action": action, "status": "filled", "reason": reason,
-            "fill_time": ts[i], "quantity": quantity, "bar_open": opens[i],
-            "fill_price": price, "fees": fees, "slippage_cost": slippage,
+            "order_type": order_type, "fill_time": ts[i], "quantity": quantity,
+            "bar_open": opens[i], "reference_price": reference, "fill_price": price,
+            "fees": fees, "slippage_cost": slippage,
         }
         orders.append(order)
         return order
 
     def open_position(i: int, j: int, side: int, quantity: int) -> None:
         nonlocal cash, position
+        day = sessions[i]
+        if (config.daily_loss_limit is not None
+                and session_net.get(day, 0.0) <= -config.daily_loss_limit):
+            cancel(j, side, f"daily loss limit reached ({config.daily_loss_limit:g})")
+            return
+        if (config.max_consecutive_losses is not None
+                and losing_streak.get(day, 0) >= config.max_consecutive_losses):
+            cancel(j, side, f"{config.max_consecutive_losses} consecutive losses today")
+            return
         price = costs.fill_price(opens[i], side)
         if margined:
-            quantity = _margin_quantity(cash * config.capital_allocation, quantity,
-                                        instrument.margin_per_unit, lot)
+            if config.enforce_margin:
+                quantity = _margin_quantity(cash * config.capital_allocation, quantity,
+                                            instrument.margin_per_unit, lot)
             if quantity == 0:
                 cancel(j, side, "insufficient margin at execution")
                 return
@@ -284,19 +457,27 @@ def run_backtest(
         order = fill(i, side, quantity, "entry", "signal", j)
         notional = quantity * order["fill_price"] * mult
         cash -= order["fees"] if margined else notional + order["fees"]
+        stop, target = risk_levels(
+            order["fill_price"], side, config,
+            *(None if level_columns[k] is None else level_columns[k][j]
+              for k in ("stop_points", "target_points")))
         position = {
             "side": side, "signal_time": ts[j], "entry_time": ts[i], "entry_index": i,
             "quantity": quantity, "entry_bar_open": opens[i], "entry_price": order["fill_price"],
             "entry_fees": order["fees"], "entry_slippage": order["slippage_cost"],
-            "notional": notional,
+            "notional": notional, "stop": stop, "target": target,
         }
+        entries_filled[sessions[i]] = entries_filled.get(sessions[i], 0) + 1
 
-    def close_position(i: int, reason: str, signal_index: int | None) -> None:
+    def close_position(i: int, reason: str, signal_index: int | None,
+                       reference: float | None = None, order_type: str = "market",
+                       ambiguous: bool = False) -> None:
         nonlocal cash, position, realized, cum_fees
         p = position
         if reason == "session_close" and config.broker_closes:
             reason = "broker_forced_close"
-        exit_order = fill(i, -p["side"], p["quantity"], "exit", reason, signal_index)
+        exit_order = fill(i, -p["side"], p["quantity"], "exit", reason, signal_index,
+                          reference, order_type)
         if reason == "broker_forced_close":
             extra = config.forced_close_fee_per_unit * p["quantity"]
             exit_order["fees"] += extra
@@ -310,6 +491,9 @@ def run_backtest(
         net = (p["side"] * p["quantity"] * (exit_price - p["entry_price"]) * mult
                - p["entry_fees"] - exit_order["fees"])
         realized += net
+        day = sessions[i]
+        session_net[day] = session_net.get(day, 0.0) + net
+        losing_streak[day] = losing_streak.get(day, 0) + 1 if net < 0 else 0
         trades.append({
             "session": sessions[i],
             "direction": "long" if p["side"] == LONG else "short",
@@ -321,8 +505,12 @@ def run_backtest(
             "entry_bar_open": p["entry_bar_open"],
             "entry_price": p["entry_price"],
             "exit_bar_open": opens[i],
+            "exit_reference_price": exit_order["reference_price"],
             "exit_price": exit_price,
-            "gross_pnl": p["side"] * p["quantity"] * (opens[i] - p["entry_bar_open"]) * mult,
+            "stop_price": p["stop"],
+            "target_price": p["target"],
+            "gross_pnl": (p["side"] * p["quantity"]
+                          * (exit_order["reference_price"] - p["entry_bar_open"]) * mult),
             "slippage_cost": p["entry_slippage"] + exit_order["slippage_cost"],
             "fees": p["entry_fees"] + exit_order["fees"],
             "net_pnl": net,
@@ -330,11 +518,35 @@ def run_backtest(
             "duration": ts[i] - p["entry_time"],
             "bars_held": i - p["entry_index"],
             "exit_reason": reason,
+            "ambiguous_exit": ambiguous,
         })
         position = None
 
+    def check_levels(i: int) -> None:
+        """Intrabar stop / target on bar i (see the module docstring)."""
+        p = position
+        side, stop, target = p["side"], p["stop"], p["target"]
+        o, adverse, favorable = opens[i], (lows[i] if side == LONG else highs[i]), (
+            highs[i] if side == LONG else lows[i])
+
+        def beyond(price: float, level: float, direction: int) -> bool:
+            # direction +1: price at or above level; -1: at or below
+            return not np.isnan(level) and (price - level) * direction >= 0
+
+        if beyond(o, stop, -side):
+            close_position(i, "stop_loss", None, o, "stop")
+        elif beyond(o, target, side):
+            close_position(i, "take_profit", None, o, "limit")
+        elif beyond(adverse, stop, -side):
+            close_position(i, "stop_loss", None, stop, "stop",
+                           ambiguous=beyond(favorable, target, side))
+        elif beyond(favorable, target, side):
+            close_position(i, "take_profit", None, target, "limit")
+
     def plan_quantity(i: int, side: int) -> tuple[int, str]:
         """Quantity for an entry decided at bar i's close (0 with a reason if none)."""
+        if margined and not config.enforce_margin:
+            return config.contracts or lot, ""
         if margined:
             wanted = config.contracts or lot
             equity = equity_at(closes[i])
@@ -358,21 +570,39 @@ def run_backtest(
             if position is not None and target != position["side"]:
                 if not same_session:  # cannot happen: positions are flat at session end
                     raise RuntimeError(f"exit order crossed sessions at {ts[i]}")
-                close_position(i, "signal", j)
+                close_position(i, request.get("reason", "signal"), j)
             if target != FLAT and request["quantity"] > 0:
                 if not same_session:
                     cancel(j, target, "signal on the session's last bar "
                                       "(signals do not carry overnight)")
                 elif ts[i] - ts[j] != timeframe:
                     cancel(j, target, "next candle missing (no execution on missing data)")
-                elif minute[i] >= cutoff_min:
+                elif minute[i] >= cutoff_min[i]:
                     cancel(j, target, "execution bar at or after the entry cutoff")
                 else:
                     open_position(i, j, target, request["quantity"])
 
-        # 2) Mandatory intraday liquidation.
-        if position is not None and minute[i] >= flatten_min:
+        # 2) Holding-time limit, then mandatory intraday liquidation, at this bar's open.
+        if (position is not None and max_hold is not None
+                and ts_ns[i] - ts_ns[position["entry_index"]] >= max_hold.as_unit("ns").value):
+            close_position(i, "max_holding", None)
+        if position is not None and minute[i] >= flatten_min[i]:
             close_position(i, "session_close", None)
+
+        # 2b) Intrabar stop-loss / take-profit.
+        if position is not None and has_levels:
+            check_levels(i)
+
+        # 2c) Taxes in cash at the session's last bar (positions are flat by then).
+        if tax is not None and in_period[i] and last_of_session[i]:
+            day = sessions[i]
+            paid = tax.session_end(session_net.get(day, 0.0))
+            nxt = i + 1
+            if nxt >= n or month_of.get(sessions[nxt]) != month_of[day]:
+                tax.month_end(month_of[day], due_dates[month_of[day]])
+            paid += tax.pay_due(day)
+            cash -= paid
+            cum_taxes += paid
 
         # 3) Mark to market at the close.
         if in_period[i]:
@@ -385,27 +615,40 @@ def run_backtest(
             else:
                 position_value = position["quantity"] * closes[i]
                 unrealized_pnl = unrealized(closes[i])
-            rows.append({
-                "timestamp": ts[i], "session": sessions[i], "close": closes[i], "cash": cash,
-                "quantity": held, "position_value": position_value,
-                "exposure": abs(held) * closes[i] * mult,
-                "equity": cash + position_value, "unrealized_pnl": unrealized_pnl,
-                "realized_pnl": realized, "cum_fees": cum_fees, "cum_slippage": cum_slippage,
-                "in_position": held != 0,
-            })
+            r = row_of[i]
+            book["cash"][r], book["quantity"][r] = cash, held
+            book["position_value"][r], book["unrealized_pnl"][r] = position_value, unrealized_pnl
+            book["realized_pnl"][r], book["cum_fees"][r] = realized, cum_fees
+            book["cum_slippage"][r] = cum_slippage
+            book["cum_taxes"][r] = cum_taxes
+            if position is not None:  # equity at the bar's extreme against the position
+                extreme = lows[i] if position["side"] == LONG else highs[i]
+                book["adverse"][r] = unrealized(extreme) - unrealized(closes[i])
         if position is not None and last_of_session[i]:
             raise RuntimeError(f"position still open at the end of session {sessions[i]}")
 
         # 4) Decide at the close: a new target becomes an order for the next bar.
-        if not in_period[i] or np.isnan(tgt[i]):
+        if not in_period[i]:
             continue
-        desired, held_side = int(tgt[i]), current_side()
+        held_side = current_side()
+        if (held_side == LONG and exit_long[i]) or (held_side == SHORT and exit_short[i]):
+            pending = {"signal_index": i, "target": FLAT, "quantity": 0, "reason": "exit_signal"}
+            continue
+        if np.isnan(tgt[i]):
+            continue
+        desired = int(tgt[i])
         if desired == held_side:
             continue
         if desired == FLAT:
             pending = {"signal_index": i, "target": FLAT, "quantity": 0}
             continue
-        if not tradable[sessions[i]]:
+        if config.entries_only_when_flat and held_side != FLAT:
+            continue
+        limit = config.max_entries_per_session
+        if limit is not None and entries_filled.get(sessions[i], 0) >= limit:
+            cancel(i, desired, f"max entries per session reached ({limit})")
+            quantity = 0
+        elif not tradable[sessions[i]]:
             cancel(i, desired, f"session not tradable: {session_table.at[sessions[i], 'reason']}")
             quantity = 0
         else:
@@ -418,7 +661,19 @@ def run_backtest(
     if pending is not None:  # only an entry can be left: positions are flat at the end
         cancel(pending["signal_index"], pending["target"], "no bar left to execute")
 
-    portfolio = pd.DataFrame(rows).set_index("timestamp")
+    close_in = closes[period_index]
+    quantity = book["quantity"].astype(int)
+    portfolio = pd.DataFrame({
+        "session": sessions[period_index], "close": close_in, "cash": book["cash"],
+        "quantity": quantity, "position_value": book["position_value"],
+        "exposure": np.abs(quantity) * close_in * mult,
+        "equity": book["cash"] + book["position_value"],
+        "unrealized_pnl": book["unrealized_pnl"], "realized_pnl": book["realized_pnl"],
+        "cum_fees": book["cum_fees"], "cum_slippage": book["cum_slippage"],
+        "cum_taxes": book["cum_taxes"],
+        "equity_low": book["cash"] + book["position_value"] + book["adverse"],
+        "in_position": quantity != 0,
+    }, index=ts[period_index].rename("timestamp"))
     trades_df = pd.DataFrame(trades, columns=_TRADE_COLUMNS)
     orders_df = pd.DataFrame(orders, columns=_ORDER_COLUMNS)
     filled_entries = trades_df.groupby("session").size()
@@ -427,11 +682,12 @@ def run_backtest(
 
 
 def _session_table(data, minute, start, end, flatten_min) -> pd.DataFrame:
-    frame = pd.DataFrame({"session": data["session"].to_numpy(), "minute": minute})
-    grouped = frame.groupby("session")["minute"]
+    frame = pd.DataFrame({"session": data["session"].to_numpy(),
+                          "at_or_after_flatten": minute >= flatten_min})
+    grouped = frame.groupby("session")["at_or_after_flatten"]
     table = pd.DataFrame({
         "n_bars": grouped.size(),
-        "has_flatten_bar": grouped.max() >= flatten_min,
+        "has_flatten_bar": grouped.any(),
     })
     table["in_period"] = [(start <= d <= end) for d in table.index]
     table["tradable"] = table["in_period"] & table["has_flatten_bar"]
@@ -445,10 +701,11 @@ def _session_table(data, minute, start, end, flatten_min) -> pd.DataFrame:
 
 _TRADE_COLUMNS = [
     "session", "direction", "entry_signal_time", "entry_time", "exit_signal_time", "exit_time",
-    "quantity", "entry_bar_open", "entry_price", "exit_bar_open", "exit_price", "gross_pnl",
-    "slippage_cost", "fees", "net_pnl", "return_pct", "duration", "bars_held", "exit_reason",
+    "quantity", "entry_bar_open", "entry_price", "exit_bar_open", "exit_reference_price",
+    "exit_price", "stop_price", "target_price", "gross_pnl", "slippage_cost", "fees", "net_pnl",
+    "return_pct", "duration", "bars_held", "exit_reason", "ambiguous_exit",
 ]
 _ORDER_COLUMNS = [
-    "signal_time", "side", "action", "status", "reason", "fill_time", "quantity", "bar_open",
-    "fill_price", "fees", "slippage_cost",
+    "signal_time", "side", "action", "status", "reason", "order_type", "fill_time", "quantity",
+    "bar_open", "reference_price", "fill_price", "fees", "slippage_cost",
 ]

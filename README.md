@@ -12,6 +12,8 @@ Build a reliable environment for researching and evaluating trading strategies, 
 - **MetaTrader 5 evaluation:** Clear's MT5 feed as a data source (`02_mt5_evaluation.ipynb`).
 - **WIN futures:** day trade on the mini Ibovespa future, long and short, from Clear's MT5 data (`03_win_futures_backtest.ipynb`).
 - **Reports and taxes:** one pipeline call (`run_experiment` + `write_report`) produces a Markdown report per strategy and parameter set, with results before and after day-trade income tax.
+- **Strategy library and research:** seven day-trade strategies, stop-loss / take-profit / holding-time exits in the engine, parameter grids, a chronological development / holdout split and a study summary. See [Strategy library](#strategy-library) and [Research runner](#research-runner-and-evaluation-protocol).
+- **Robustness study (WIN):** full-period engine runs stored once (`04_strategy_research.ipynb`), walk-forward evaluation of selection, regime gates, risk rules, volatility-scaled exits and ensembles with block-bootstrap intervals, Deflated Sharpe and PBO, capital requirements and taxes, a freeze before the seen holdout (`05_robustness_development.ipynb`, `06_seen_holdout.ipynb`). Results: [`outputs/reports/studies/win/summary.md`](outputs/reports/studies/win/summary.md). See [Robustness study](#robustness-study-win).
 
 ## Project structure
 
@@ -21,20 +23,38 @@ nexus_trade/
 ├── notebooks/                # run in place; outputs stay local (stripped from commits)
 │   ├── 01_basic_backtest.ipynb   # B3 stock day trade (long-only) + report
 │   ├── 02_mt5_evaluation.ipynb   # MetaTrader 5 (Clear) data evaluation, needs a live terminal
-│   └── 03_win_futures_backtest.ipynb  # WIN mini-index day trade (long/short) + report
+│   ├── 03_win_futures_backtest.ipynb  # WIN mini-index day trade (long/short) + report
+│   ├── 04_strategy_research.ipynb     # WIN study, stage A: every configuration, full period, stored
+│   ├── 05_robustness_development.ipynb  # stages B-D: walk-forward, statistics, freeze (<= 2024)
+│   └── 06_seen_holdout.ipynb          # stage E: hash-gated seen holdout, executable runs
 ├── outputs/reports/          # one Markdown report (+ PNG charts) per strategy run (committed)
-│   └── <SYMBOL>_<timeframe>/<strategy>_<params>.md, figures/<strategy>_<params>/*.png
+│   ├── <SYMBOL>_<timeframe>/<strategy>_<params>.md, figures/<strategy>_<params>/*.png
+│   └── studies/<study>/      # study pages, selection.json, refinements.json, figures/ (committed)
+├── outputs/experiments/      # grid results and the run store (Parquet): local only
 ├── src/nexus_trade/
 │   ├── market.py             # B3 facts, instrument specs (stocks, WIN), costs, tax rates; sources
 │   ├── data.py               # Yahoo download + cache, CSV/Parquet import, validation, resampling
 │   ├── mt5.py                # MetaTrader 5 loader, diagnostics, futures roll detection (read-only)
 │   ├── strategies/           # one module per strategy, auto-registered
 │   │   ├── registry.py       # contract, @register, report slugs, look-ahead check
-│   │   └── moving_average.py # moving-average crossover
+│   │   ├── common.py         # segments/resets, crossover rule, rolling/EWM, Wilder RSI
+│   │   ├── moving_average.py # SMA crossover
+│   │   ├── ema_crossover.py  # EMA crossover
+│   │   ├── donchian.py       # Donchian channel breakout
+│   │   ├── bollinger.py      # Bollinger bands mean reversion
+│   │   ├── rsi.py            # RSI mean reversion
+│   │   ├── opening_range.py  # opening range breakout
+│   │   └── opening_gap.py    # opening gap reversal
 │   ├── backtest.py           # bar-by-bar execution engine (costs, sizing, session rules)
 │   ├── metrics.py            # performance summary, daily performance, drawdown
-│   ├── taxes.py              # day-trade income tax (20%, loss carryforward, 1% IRRF)
+│   ├── taxes.py              # day-trade income tax (TaxAccount: 20%, carryforward, IRRF, DARF)
 │   ├── experiment.py         # Experiment -> run_experiment -> write_report pipeline
+│   ├── research.py           # presets, grids, splits, run_grid, selection, run store (parallel)
+│   ├── regimes.py            # daily market features, tercile buckets, volatility-scaled levels
+│   ├── analysis.py           # bootstrap, DSR, PBO, FDR, post-hoc rules, capital, walk-forward
+│   ├── robustness.py         # WIN robustness study: experiment sets, procedures, freeze
+│   ├── robustness_report.py  # robustness pages (Markdown + PNG)
+│   ├── study_report.py       # Markdown study summary (comparison, heatmaps, stage 2)
 │   ├── report_figures.py     # static PNG charts for reports (matplotlib)
 │   └── visualization.py      # interactive Plotly charts and readable tables (notebooks)
 ├── tests/                    # pytest suite on deterministic synthetic data
@@ -262,6 +282,47 @@ Validation runs these steps and never fills or fabricates data:
 
 `check_coverage` then compares the requested period with the sessions actually available. It reports late starts, early ends and weekdays without data (B3 holidays or provider gaps).
 
+## Strategy library
+
+Seven deterministic strategies, all day trade (flat at the session close), all run by the same engine with the same costs. Defaults are starting points for research, **not settings validated as profitable on WIN**.
+
+| Strategy (`name`) | Defaults | Entry | Baseline exit |
+|---|---|---|---|
+| SMA crossover (`moving_average_crossover`) | 9 / 21 bars | short SMA crosses the long SMA | opposite cross (reversal) |
+| EMA crossover (`ema_crossover`) | 9 / 21 bars | short EMA crosses the long EMA | opposite cross (reversal) |
+| Donchian breakout (`donchian_breakout`) | 20 bars, buffer 0 | close above / below the previous 20 bars' high / low | opposite breakout (reversal) |
+| Bollinger reversion (`bollinger_reversion`) | 20 bars, 2 σ (ddof=0) | close crosses outside a band | close back at the middle band |
+| RSI reversion (`rsi_reversion`) | Wilder 14, 30 / 70 | RSI returns inside a threshold | RSI reaches 50 |
+| Opening range breakout (`opening_range_breakout`) | 15 min, buffer 0 | fresh close outside the opening range | 150-point stop / 150-point target |
+| Opening gap reversal (`opening_gap_reversal`) | gap ≥ 300 points | fade the gap after the first bar | 150-point stop / 150-point target |
+
+Each strategy's module docstring and registered `description` (copied into its reports) give the exact rules. The main decisions:
+
+- **Crossover equality rule.** The sign of short − long is tracked; a tie keeps the last nonzero sign, so only a real change of direction signals (+, 0, + gives nothing; +, 0, − gives one cross down). Until December 2026 a tie counted as "below"; `legacy_equality=True` reproduces that rule. On the WIN June-December 2026 run both rules give identical trades (−R$ 2,420.50).
+- **Resets.** Indicators run across sessions by default. `reset_each_session=True` restarts them every session; `reset_on_roll=True` restarts them only when a continuous futures series changes contract. Rolls come from the broker (`WIN$N` vs `WIN$D`, cached in `data/historical/mt5/rolls_*.json`), never from price jumps; without roll data the option refuses to run. A cross needs both bars in the same segment.
+- **Windows count bars, not minutes:** 9/21 on 5-minute bars is nominally 45/105 minutes.
+- **Opening range:** built from the bars lying entirely inside the first `range_minutes` of the *official* session (from `prepare_data`'s `session_open` column, not the first bar present); sessions missing a range bar are skipped; a bar straddling the range end raises. Only a fresh breakout counts (the close must have been back inside the range).
+- **Opening gap:** gap = first bar open − previous session's last traded close (not the settlement price). Decided at the first bar's close and filled at the next bar's open, never at the opening price itself. Skipped, with the reason in `gap_status`, when the previous session's data is incomplete, the session starts late, sessions are more than 4 days apart, or a contract roll lies in between (or roll data is missing).
+- **Mean reversion exits** use `exit_long` / `exit_short` columns: they only close a position of that direction and never reverse it.
+- Deferred variants (not implemented): Donchian fresh-breakout-only, Bollinger re-entry inside the band, gap full-fill target, 15-minute ORB bars.
+
+### Signal contract
+
+A strategy returns, on the input index:
+
+| Column | Meaning |
+|---|---|
+| `signal` (required) | `1` go long, `-1` go short (exit long on long-only instruments), `0` nothing |
+| `target` (optional) | `1` long, `-1` short, `0` flat, NaN keep the position; replaces `signal` |
+| `exit_long` / `exit_short` (optional, bool) | at this close, flatten a long / a short; takes priority over any entry on the same bar |
+| anything else | indicators and diagnostics, drawn on charts when on the price scale |
+
+The engine, not the strategy, tracks positions, fills and trade counts. Execution rules a strategy is defined with are registered with it (`execution=` in `@register`) and become `Experiment` defaults:
+
+- `entries_only_when_flat`: a long/short target while a position is open is ignored (ORB, gap, Bollinger, RSI).
+- `max_entries_per_session`: counts **filled** entries per session (ORB and gap: 1).
+- `stop_loss_points`, `take_profit_points`, `max_holding_minutes`: see the risk exits below.
+
 ## Writing a new strategy
 
 Each strategy is one module in `src/nexus_trade/strategies/`. Every module there is imported automatically. A strategy is a plain function that receives clean bars and returns signals, registered with `@register`:
@@ -297,6 +358,7 @@ Rules:
 - Do not handle orders, quantities, costs or capital; the engine does that.
 
 - Give every parameter an abbreviation; registration fails otherwise, because report file names need them.
+- Optional: `exit_long` / `exit_short` columns, `execution={...}` engine rules and `min_bars=lambda params, bar_minutes: ...` (bars a session needs for a first signal when indicators restart every session; the research runner skips configurations that cannot trade). Helpers for segments, crossovers, rolling windows and RSI are in `strategies/common.py`.
 
 Use it with `Experiment(..., strategy="breakout", params={"window": 12})`. Every run calls `check_no_lookahead`, which re-runs the strategy on truncated histories and fails if past signals change when future bars are added.
 
@@ -311,8 +373,14 @@ Use it with `Experiment(..., strategy="breakout", params={"window": 12})`. Every
 
   Otherwise the order is cancelled and logged with the reason. Signals never carry over to the next session.
 - **Exits** fill at the open of the next available bar of the same session.
-- **Reversals** (WIN): a target opposite to the open position exits and enters at the same next-bar open. If the entry is not allowed (cutoff, missing candle, margin), the exit still happens.
+- **Reversals** (WIN): a target opposite to the open position exits and enters at the same next-bar open (2N contracts traded, costs on all of them). If the entry is not allowed (cutoff, missing candle, margin, entry limit), the exit still happens. Repeating the current direction does nothing (no pyramiding).
+- **Risk exits** (`None` = off, never zero), checked on every bar of an open position, the entry bar included:
+  - **Holding time:** market exit at the open of the first bar starting at least `max_holding_minutes` after the entry fill (`max_holding`).
+  - **Stop / target:** levels measured from the entry **fill** price, rounded to the tick away from the entry (wider stop, farther target). A bar opening beyond a level fills at that open: a stop pays the gap, a target gets the better price. Otherwise a touch of the bar's low/high fills at the level. Slippage applies to every execution, risk exits included.
+  - **Both levels inside one bar:** OHLC cannot tell which came first; the stop is assumed (worst case) and the trade is flagged `ambiguous_exit`. Reports count these bars.
+  - Order per bar: pending order at the open, holding-time exit, session flatten, intrabar stop/target, mark to market, decision for the next bar.
 - **Mandatory liquidation:** open positions are sold at the open of the first bar at or after `flatten_time` (default 16:45). This rule is fixed in advance and does not depend on hindsight.
+- **Session times relative to the close:** `entry_cutoff_before_close` / `flatten_before_close` (minutes) replace the fixed clock times with times measured from each session's official close (`session_close` column from `prepare_data`). `Experiment.win` uses 55 / 25: 17:30 / 18:00 on today's 18:25 close and 17:00 / 17:30 on the 17:55 close of the 2022-2023 US summers. With fixed 17:30 / 18:00 times those 327 summer sessions (44% of 2022-2024) would have no bar at the flatten time and would never be traded.
 - **Incomplete sessions:** a session is traded only if its data contains a bar at or after `flatten_time`, so a liquidation price exists. Holding a position at the end of a session is treated as an engine error.
 - **Sizing:**
   - The quantity is the largest multiple of `lot_size` whose cost, including fees and slippage, fits in `capital_allocation` × cash, estimated at the signal bar's close.
@@ -360,22 +428,78 @@ Results are reported **before tax first, then after tax**. `nexus_trade.taxes` a
 
 - **Rate:** 20% of the monthly net day-trade result after fees and slippage.
 - **Losses:** carried forward indefinitely; they offset only future day-trade gains.
-- **IRRF:** 1% of each session's positive net result is withheld at source and credited against the month's tax. Any excess carries forward as a credit.
-- **Small amounts:** tax below R$ 10.00 is not paid that month; it carries over to the next DARF.
-- **Cash timing (simplified):** IRRF is deducted at the end of the session and the DARF at the end of the month. In reality the DARF is due on the last business day of the following month.
+- **IRRF:** 1% of each session's positive net result is withheld at source and credited against the month's tax. An unused credit offsets later months **within the same calendar year** (art. 65 §8); a balance left in December is refunded through the annual return (§9): it becomes a refund receivable, never carried into the next year and never counted as cash.
+- **Small amounts:** a DARF below R$ 10.00 is not paid that month; it carries over to the next DARF (Lei 9.430/1996, art. 68; not checked verbatim).
+- **Cash timing:** IRRF leaves cash at the end of the profitable session; the DARF on its due date, the last business day of the following month (the last session of that month in the data).
+- **Views:** *economic* after-tax = pre-tax − tax accrued (the IRRF is a prepayment); *cash* after-tax also leaves out the refund receivable and DARFs due after the period. Capital requirements always use the cash view.
+- **One implementation:** a stateful `TaxAccount` (`session_end`, `month_end`, `pay_due`) drives the monthly table, portfolios (one taxpayer: taxes on the combined result) and, with `taxes_in_cash=True`, the engine itself, which then pays IRRF and DARF from cash before later margin checks.
 - **Not modelled:** the R$ 1.00 IRRF dispensation, and other day-trade results in the same month (other assets or brokers).
 
 The output is an estimate, not tax advice.
+
+## Research runner and evaluation protocol
+
+`nexus_trade.research` runs many configurations on data loaded once, records every attempt and writes `outputs/experiments/<study>/<split>/results.csv` and `runs.jsonl` (local, not committed). `notebooks/04_strategy_research.ipynb` is the full study; the building blocks:
+
+```python
+from nexus_trade import Experiment
+from nexus_trade.research import (baseline_experiments, chronological_splits, comparison_table,
+    experiments_for, load_study_data, run_grid, sma_full_grid, sma_quick_grid, risk_grid,
+    slippage_grid)
+
+d = load_study_data("WIN$N", "2021-12-01", "2026-12-16", "5m")   # bars + contract rolls
+dev = chronological_splits(d.data)["development"]                 # 2022-2024
+frames = {"5m": d.data[d.data["session"] <= dev.end]}
+base = Experiment.win(str(dev.start), str(dev.end))
+
+one = run_grid([base], frames, dev)                                               # one backtest
+quick = run_grid(experiments_for(base, "moving_average_crossover", sma_quick_grid()), frames, dev)
+full = run_grid(experiments_for(base, "moving_average_crossover", sma_full_grid()), frames, dev)
+comparison = run_grid(baseline_experiments(base), frames, dev)                    # 7 strategies
+comparison_table(comparison.results, sort_by="sharpe")                            # sortable
+stage2 = run_grid(risk_grid(base) + slippage_grid(base), frames, dev)             # selected runs
+```
+
+- **Presets:** `SMA_QUICK_PAIRS` (12 pairs), `sma_full_grid()` (87 pairs × 2 reset modes = 174; × 2 bar sizes = 348 candidates), `strategy_presets()` (bounded grids per strategy), `risk_grid` (stop × target, 7 × 7), `holding_grid`, `slippage_grid` (0, 5, 10, 20 points). The full product of every parameter of every strategy is never run.
+- **Statuses:** `ok`, `ok_no_trades` (valid, zero trades), `skipped` (cannot trade in this data: e.g. a session-reset 50/200 SMA on 5-minute bars needs 202 bars before the entry cutoff, sessions have at most 102), `invalid` (rejected parameters), `failed` (error text kept; `raise_errors=True` re-raises), `duplicate`. One bad configuration never stops the others.
+- **Identity:** `run_id` is a hash of every setting (parameters resolved, split included): the same configuration always gets the same id.
+- **Splits:** `chronological_splits` uses development 2022-2024 and holdout 2025 to the latest session when the data covers them, otherwise 60/40 of the sessions in order. There is no separate validation period: nothing is chosen after the selection is frozen, so a third period would add no protection and would halve the out-of-sample data. Indicators may warm up on bars before a split; positions, cash and counters start fresh inside it, so no trade or P&L crosses a boundary.
+- **Selection:** `select_candidates(results, SelectionRule(...))` keeps runs with enough trades and ranks them by the median of a stated metric over the configuration and its grid neighbours (plateaus over isolated peaks). `freeze_selection` writes the choice, with the number of trials, before any later period is evaluated.
+- **Holdout:** `evaluate_frozen(selection.json, data, split)` runs only the frozen configurations; it refuses the development split and a missing file. Use the holdout once.
+- **Periods of different length:** compare `period_comparison(dev_results, holdout_results)`: trades, net P&L and return **per month** (21 sessions), annualized return, Sharpe, profitable months and drawdown %, side by side. Totals grow with the period's length and are left out.
+- **Data:** a logged-in MT5 terminal for the first load (WIN$N 1m/5m and daily WIN$N/WIN$D for rolls; Clear's server provides about five years); later runs use the local cache. Set `NEXUS_MT5_OFFLINE=1` to never contact the terminal (`mt5.initialize()` would otherwise start a closed terminal, which may log in with saved credentials).
+- **Walk-forward:** built for the WIN robustness study (below).
+
+Heatmaps and rankings are diagnostics. With hundreds of trials some configurations look good by chance; the study summary states the number of trials.
+
+## Robustness study (WIN)
+
+The first WIN study let the engine refuse entries once equity fell below the R$ 155 margin, so 251 of 662 runs stopped trading after losing R$ 10,000 and their per-month figures measured how fast the money ran out. The robustness study separates the two questions:
+
+- **Hypothetical (unconstrained):** `Experiment(enforce_margin=False)` trades the requested contracts whatever the equity (equity may go negative). Positions are flat overnight and signals depend on prices only, so **sessions are independent**: one full-period run per configuration (`research.run_store`, parallel, resumable) gives exact per-session, per-trade and per-bar tables, and any period, fold, session-level rule or portfolio is arithmetic on them (`analysis`). Exactness is checked against direct engine runs (notebook 04: development-only runs; notebook 05: session loss limits, consecutive losses, gates and suspensions, within R$ 0.01 per session).
+- **Executable with R$ 10,000:** engine runs with the margin check on and taxes in the cash flow (`taxes_in_cash=True`), for the reported set only (notebook 06).
+- **Capital:** equity exhausted (at the bars' adverse extremes), first entry short of margin, required capital (every entry funded, equity always positive) and maximum drawdown are reported separately.
+
+Engine additions: `enforce_margin`, `daily_loss_limit` and `max_consecutive_losses` (checked when an entry would fill, counting exits at the same open; a reversal that triggers the limit becomes a plain exit), per-entry `stop_points` / `target_points` signal columns (NaN = config, infinity = none), `taxes_in_cash`, and `equity_low` / `cum_taxes` in the portfolio. Fields added after the first frozen selection are left out of run ids while at their defaults, so earlier ids stay valid.
+
+Protocol:
+
+1. **Stage A** (notebook 04): every configuration of the study, 2022-01-01 to 2026-12-16, stored in `outputs/experiments/win/store/` (local).
+2. **Stages B-D** (notebook 05): loaders read up to 2024-12-31 only (`until=`). Walk-forward with expanding training windows and test folds 2023H1, 2023H2, 2024H1, 2024H2; selection (the plateau rule, minimum activity as trades per month), tercile edges, regime gates, rule thresholds, the volatility-stop choice and ensemble weights are all fitted on each training window. Statistics: stationary block bootstrap (automatic block length and 1/5/10/21-day sensitivity), paired intervals for every refinement vs its baseline (after tax: month blocks with taxes recomputed per path), Newey-West, Deflated Sharpe with raw and effective trial counts, PBO by CSCV, Benjamini-Hochberg, power. The procedures are then refit on all of development and frozen in `refinements.json`.
+3. **Freeze:** commit `refinements.json` with the development pages.
+4. **Stage E** (notebook 06): refuses to run unless `refinements.json` is committed unchanged; evaluates the frozen refinements on 2025-2026, a **seen holdout** (its baseline aggregates were viewed before the refinements were designed: not a clean test), continues the walk-forward through 2026, and runs the executable versions. The forward test starts at the first session after the freeze commit.
+
+No pass/fail: each strategy gets an evidence profile (walk-forward folds, intervals, Deflated Sharpe, PBO, stability, breakeven slippage, concentration, required capital, seen holdout).
 
 ## Performance metrics
 
 `summarize` reports:
 
-- **Financial:** initial and final capital, gross and net P&L, fees, slippage, total return, average daily return.
-- **Trading:** sessions, completed trades, winners and losers, win rate, average and largest win and loss, profit factor, average duration.
-- **Risk:** maximum drawdown (BRL and %, on bar-close equity), annualized Sharpe ratio on daily returns, profitable trading days, time in market.
+- **Financial:** initial and final capital, gross and net P&L, fees, slippage, total and annualized return, net P&L and return per month (21 sessions, to compare periods of different length), average daily return. For WIN (fixed contracts) the annualized return is the total return scaled to a year, not compounded.
+- **Trading:** sessions, completed trades, trades per month, executions (filled orders), long and short trades and P&L, winners and losers, win rate (breakeven trades are neither), average and largest win and loss, expectancy (net per trade), payoff ratio, profit factor, average holding time, exits by reason, ambiguous stop/target bars.
+- **Risk:** maximum drawdown (BRL and %, on bar-close equity), annualized Sharpe and Sortino ratios on daily returns, Calmar ratio, profitable months, profitable trading days, time in market.
 
-The Sharpe ratio requires at least 20 daily returns and some variability; the risk-free rate defaults to 0%.
+Daily returns include every session with data in the period, with or without trades; days without data are not filled. Sharpe and Sortino are annualized with √252 and need at least 20 daily returns; the risk-free rate and the Sortino target default to 0%. Calmar = annualized return / maximum drawdown (%). Returns on WIN are relative to the chosen capital for one contract: a sizing convention, not a margin simulation. Because WIN trades a fixed number of contracts whatever the equity, its Sharpe and Sortino use each day's P&L over the **initial** capital; percent returns on current equity would weigh the same R$ result more after losses, so a losing run could show a positive Sharpe. Stocks (sized from current cash) use percent returns on equity. `compact_metrics` gives the same numbers as one dict for comparison tables.
 
 Undefined metrics (no trades, no losing trades, too few observations) are shown as `n/a` with a note, never as zero. A profit factor with no losses is shown as ∞.
 
@@ -394,7 +518,13 @@ The suite uses deterministic **synthetic** data with hand-computed expectations.
 - drawdown calculation, undefined metrics, and data validation and import;
 - the MetaTrader 5 loader against a fake terminal: timestamp conventions, real vs tick volume, caching and offline fallback, refusal of shifted data, diagnostics privacy, and the Yahoo/MT5 comparison;
 - WIN futures: point value, per-contract fees, slippage in points, short trades, reversals, margin limits (including a reversal without margin, which still exits), cash and equity reconciliation on random long/short trading, per-session indicator reset, the WIN schedule, and roll detection;
-- the strategy registry and report slugs, monthly taxes (hand-computed: loss carryforward, IRRF credit, DARF minimum), after-tax equity, Clear's forced-close fee, the WIN cost preset, a full report written from a synthetic file, and the nbstripout filter.
+- the strategy registry and report slugs, monthly taxes (hand-computed: loss carryforward, IRRF credit, DARF minimum), after-tax equity, Clear's forced-close fee, the WIN cost preset, a full report written from a synthetic file, and the nbstripout filter;
+- the strategy library: crossover equality sequences under both rules, same-segment and roll resets, EMA restart, Donchian excluding the current bar, Bollinger population bands and zero variance, Wilder RSI against the classic worked example and its edge cases, the opening range (frozen, masked while forming, fresh breakouts, incomplete ranges, straddling bars), the opening gap (direction, threshold, next-bar execution, every skip reason), and causality plus an engine run for every registered strategy;
+- engine rules: 150-point round trips (R$ 30 gross, R$ 29.50 net, R$ 27.50 with 5 points of slippage per side, long and short, losses), hold vs flat, legacy `signal=0`, 2N reversals, no pyramiding, exit priority, entries only when flat, filled-entry limits, tick rounding, stops, targets, ambiguous bars, gaps through levels, holding time;
+- the research runner: 87 / 174 / 348 enumeration, every run status, deterministic ids, split isolation, splits, frozen selection guards, heatmap masking, Sortino / Calmar / payoff and zero-trade metrics;
+- capital and session rules: trading with the margin check off (negative equity), session loss limit (including a reversal that triggers it) and consecutive losses, per-entry stop columns, taxes paid from cash blocking a later entry;
+- taxes: year-end IRRF refund and the same-year credit limit, DARF on the last session of the next month, carried vs zero starting balances, combined vs per-account taxation (standalone never lower, on random paths), the economic tax equal to the monthly table;
+- robustness analysis: post-hoc session limits equal to engine runs on crossover, entries-only-when-flat and stop/target strategies; gating equal to a masked engine run; paired bootstrap (zero for identical series, exact for a known shift); Politis-White block length; Deflated Sharpe, PBO, effective trials and Benjamini-Hochberg on known cases; breakeven slippage units; capital quantities on a hand-built path and a portfolio minimum above the sum of member minima; regime features and terciles unaffected by later sessions; volatility-scaled levels; walk-forward fits that never read test sessions; suspension and period limits; the run store (slices equal direct runs, `until=` guard, resumable).
 
 ## Known limitations
 
@@ -408,6 +538,9 @@ The suite uses deterministic **synthetic** data with hand-computed expectations.
 - WIN: fees use the lowest B3 volume tiers; margin is an assumption; Clear's automatic close-out times and order-book depth are not modelled.
 - No B3 holiday calendar: weekdays without data are reported, not classified. Exceptional sessions (e.g. Ash Wednesday's late opening) are not modelled; they show up as late starts in the data report.
 - The B3 session-hours rule is verified for 2026; older data may follow other schedules.
-- By default indicators span session boundaries, including the overnight gap and, for Yahoo, the missing last hour. `moving_average_crossover(reset_each_session=True)` restarts them every session (used for WIN, whose continuous series jumps at contract rolls).
-- Fees use the lowest B3 tier and ignore monthly volume discounts. Platform fees are not modelled; taxes are estimated after the backtest (see above).
-- A single asset at a time. Stock short selling, other futures (e.g. WDO), multiple assets, optimization and live trading are out of scope.
+- By default indicators span session boundaries, including the overnight gap and, for Yahoo, the missing last hour. `reset_each_session=True` restarts them every session; `reset_on_roll=True` restarts them at contract rolls only (needs roll data from the MT5 terminal or its cache).
+- Stops and targets on OHLC bars: when both are inside one bar the stop is assumed; intrabar paths are unknown. Half-tick slippage (the 2.5-point default) puts fill prices between ticks: it is an expected cost, not a price that can trade.
+- The WIN spread and slippage default comes from quotes on 2026-12-17; earlier years may have been different. B3 fees are the current lowest tier, applied to all years.
+- Fees use the lowest B3 tier and ignore monthly volume discounts. Platform fees are not modelled; taxes are estimated after the backtest, or paid from cash during the run with `taxes_in_cash=True` (see above).
+- Margin calls while a position is open are not modelled (the margin is checked at entries only); a single account netting several strategies' positions is not simulated (separate books only).
+- A single asset at a time. Stock short selling, other futures (e.g. WDO), multiple assets, optimizers beyond bounded grids and live trading are out of scope.

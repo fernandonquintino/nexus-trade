@@ -8,16 +8,19 @@ Every number in the report comes from the same objects the notebooks use (``run_
 ``summarize``, ``taxes``), so a report and a notebook run with the same settings agree.
 """
 
+import json
 import re
 import subprocess
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from nexus_trade.backtest import BacktestConfig, BacktestResult, CostModel, run_backtest
 from nexus_trade.data import (
+    DEFAULT_CACHE_DIR,
     PROJECT_ROOT,
     DataReport,
     check_coverage,
@@ -60,6 +63,21 @@ from nexus_trade.taxes import (
 
 DEFAULT_REPORT_DIR = PROJECT_ROOT / "outputs" / "reports"
 WIN_DEFAULT_SLIPPAGE_TICKS = 0.5  # half of the usual 1-tick spread (measured 2026-12-17)
+# WIN session rules relative to the official close: 17:30 / 18:00 on today's 18:25 close, and
+# 17:00 / 17:30 on the 17:55 close of the 2022-2023 US summers.
+WIN_ENTRY_CUTOFF_BEFORE_CLOSE, WIN_FLATTEN_BEFORE_CLOSE = 55, 25
+SMA_WIN_PARAMS = {"short_window": 9, "long_window": 21, "reset_each_session": True}
+# Engine settings a strategy may define as its baseline (see StrategySpec.execution), with the
+# abbreviations used in report file names.
+RISK_FIELDS = {"max_entries_per_session": "me", "stop_loss_points": "sl",
+               "take_profit_points": "tp", "max_holding_minutes": "mh",
+               "daily_loss_limit": "dll", "max_consecutive_losses": "mcl",
+               "stop_range_k": "srk", "target_range_mult": "trm"}
+# Fields added after run ids were first frozen: left out of the run-id record while at these
+# defaults, so earlier ids (e.g. a frozen selection) stay valid.
+LATER_FIELD_DEFAULTS = {"daily_loss_limit": None, "max_consecutive_losses": None,
+                        "enforce_margin": True, "taxes_in_cash": False,
+                        "stop_range_k": None, "target_range_mult": None}
 
 
 @dataclass(frozen=True)
@@ -92,9 +110,26 @@ class Experiment:
     # Broker forced close ("zeragem compulsoria"), off by default
     forced_close_fee_per_unit: float = 0.0
     broker_close_time: str | None = None
-    # Session rules
+    # Session rules: fixed clock times, or minutes before each session's official close
+    # (the relative form wins when set; WIN uses it because its hours changed over the years).
     entry_cutoff: str = "16:30"
     flatten_time: str = "16:45"
+    entry_cutoff_before_close: int | None = None
+    flatten_before_close: int | None = None
+    # Risk exits and entry limit (None = disabled); presets take the strategy's baseline values
+    stop_loss_points: float | None = None
+    take_profit_points: float | None = None
+    max_holding_minutes: float | None = None
+    max_entries_per_session: int | None = None
+    daily_loss_limit: float | None = None  # BRL of realized loss per session; no new entries
+    max_consecutive_losses: int | None = None  # losing trades in a row per session
+    # Capital: False = research run (contracts trade whatever the equity; see capital metrics)
+    enforce_margin: bool = True
+    taxes_in_cash: bool = False  # executable after-tax runs: IRRF/DARF leave cash during the run
+    # Volatility-scaled exits (research): stop = k x the average daily range (points) of the
+    # 20 previous sessions, known at the open; target = mult x the stop (None: no target).
+    stop_range_k: float | None = None
+    target_range_mult: float | None = None
     # Taxes
     tax_rate: float = DAY_TRADE_INCOME_TAX_RATE
     withholding_rate: float = DAY_TRADE_WITHHOLDING_RATE
@@ -105,26 +140,46 @@ class Experiment:
         if self.source == "file" and not self.data_file:
             raise ValueError("source='file' needs data_file")
 
+    @staticmethod
+    def strategy_defaults(strategy: str) -> dict:
+        """The strategy's baseline engine settings (stop, target, entry limit...)."""
+        execution = get_spec(strategy).execution
+        return {k: v for k, v in execution.items() if k in RISK_FIELDS}
+
     @classmethod
     def win(cls, start, end, symbol: str = "WIN$N", **overrides) -> "Experiment":
-        """WIN mini Ibovespa future from the Clear MT5 terminal, with the documented costs."""
+        """WIN mini Ibovespa future from the Clear MT5 terminal, with the documented costs.
+
+        ``strategy`` defaults to the SMA crossover 9/21 with session reset; any strategy's
+        baseline risk settings (e.g. the ORB's 150-point stop and target) are applied unless
+        overridden.
+        """
+        strategy = overrides.get("strategy", "moving_average_crossover")
         defaults = dict(
             symbol=symbol, start=start, end=end, instrument=WIN, source="mt5",
-            params={"short_window": 9, "long_window": 21, "reset_each_session": True},
+            strategy=strategy,
+            params=dict(SMA_WIN_PARAMS) if strategy == "moving_average_crossover" else {},
+            **cls.strategy_defaults(strategy),
             capital_allocation=1.0, contracts=1,
             brokerage_per_side=CLEAR_BROKERAGE_FEE_PER_SIDE,
             exchange_fee_per_side=B3_WIN_EXCHANGE_FEE_PER_SIDE,
             slippage_ticks_per_side=WIN_DEFAULT_SLIPPAGE_TICKS,
             entry_cutoff="17:30", flatten_time="18:00",
+            entry_cutoff_before_close=WIN_ENTRY_CUTOFF_BEFORE_CLOSE,
+            flatten_before_close=WIN_FLATTEN_BEFORE_CLOSE,
         )
         return cls(**{**defaults, **overrides})
 
     @classmethod
     def stock(cls, symbol: str, start, end, **overrides) -> "Experiment":
         """B3 cash equity (long-only, 100-share lots), with the documented costs."""
+        strategy = overrides.get("strategy", "moving_average_crossover")
         defaults = dict(
             symbol=symbol, start=start, end=end, instrument=CASH_EQUITY, source="yahoo",
-            params={"short_window": 9, "long_window": 21},
+            strategy=strategy,
+            params=({"short_window": 9, "long_window": 21}
+                    if strategy == "moving_average_crossover" else {}),
+            **cls.strategy_defaults(strategy),
             lot_size=STANDARD_LOT, proportional_bps=B3_DAY_TRADE_FEE_BPS, slippage_bps=2.0,
         )
         return cls(**{**defaults, **overrides})
@@ -159,14 +214,33 @@ class Experiment:
             initial_capital=self.initial_capital, costs=self.costs(),
             capital_allocation=self.capital_allocation, lot_size=self.lot_size,
             start=self.start_date, end=self.end_date, entry_cutoff=self.entry_cutoff,
-            flatten_time=self.flatten_time, instrument=self.instrument, contracts=self.contracts,
+            flatten_time=self.flatten_time,
+            entry_cutoff_before_close=self.entry_cutoff_before_close,
+            flatten_before_close=self.flatten_before_close,
+            instrument=self.instrument, contracts=self.contracts,
             forced_close_fee_per_unit=self.forced_close_fee_per_unit,
             broker_close_time=self.broker_close_time,
+            stop_loss_points=self.stop_loss_points,
+            take_profit_points=self.take_profit_points,
+            max_holding_minutes=self.max_holding_minutes,
+            max_entries_per_session=self.max_entries_per_session,
+            daily_loss_limit=self.daily_loss_limit,
+            max_consecutive_losses=self.max_consecutive_losses,
+            enforce_margin=self.enforce_margin, taxes_in_cash=self.taxes_in_cash,
+            entries_only_when_flat=bool(
+                get_spec(self.strategy).execution.get("entries_only_when_flat", False)),
         )
 
     @property
     def slug(self) -> str:
-        return strategy_slug(self.strategy, self.params)
+        """Report file stem: strategy slug, then any engine risk settings
+        (``orb_rm_15_buf_0_me_1_sl_150_tp_150``)."""
+        parts = [strategy_slug(self.strategy, self.params)]
+        for name, abbr in RISK_FIELDS.items():
+            value = getattr(self, name)
+            if value is not None:
+                parts.append(f"{abbr}_{value:g}".replace(".", "p"))
+        return "_".join(parts)
 
 
 @dataclass
@@ -206,27 +280,89 @@ def load_experiment_data(exp: Experiment) -> tuple[pd.DataFrame, DataReport]:
     return data, report
 
 
+def roll_cache_path(symbol: str, cache_dir: str | Path = DEFAULT_CACHE_DIR) -> Path:
+    return Path(cache_dir) / "mt5" / f"rolls_{safe_name(symbol)}.json"
+
+
+def _save_roll_cache(path: Path, start, end, table: pd.DataFrame) -> None:
+    """Store detected rolls with the range they cover (merged with an overlapping cache)."""
+    rows = table.assign(session=table["session"].astype(str)).to_dict("records")
+    start, end = str(start), str(end)
+    if path.exists():
+        old = json.loads(path.read_text(encoding="utf-8"))
+        if old["start"] <= end and start <= old["end"]:  # overlapping ranges: merge
+            by_session = {r["session"]: r for r in old["rolls"] + rows}
+            rows = [by_session[k] for k in sorted(by_session)]
+            start, end = min(start, old["start"]), max(end, old["end"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"start": start, "end": end, "rolls": rows}, indent=1),
+                    encoding="utf-8")
+
+
+def _load_roll_cache(path: Path, start, end) -> pd.DataFrame | None:
+    if not path.exists():
+        return None
+    cached = json.loads(path.read_text(encoding="utf-8"))
+    if not (cached["start"] <= str(start) and str(end) <= cached["end"]):
+        return None
+    table = pd.DataFrame(cached["rolls"], columns=["session", "offset_before", "offset_after"])
+    table["session"] = pd.to_datetime(table["session"]).dt.date
+    table = table[(table["session"] >= start) & (table["session"] <= end)]
+    return table.reset_index(drop=True)
+
+
 def _rolls(exp: Experiment, notes: list[str]) -> pd.DataFrame | None:
+    """Roll sessions of a continuous MT5 futures series (``WIN$N``), cached for offline use."""
     if not (exp.source == "mt5" and exp.instrument.is_margined and exp.symbol.endswith("$N")):
         return None
     from nexus_trade.mt5 import continuous_roll_sessions
+    load_from = exp.start_date - timedelta(days=exp.warmup_days)
+    path = roll_cache_path(exp.symbol)
     try:
-        load_from = exp.start_date - timedelta(days=exp.warmup_days)
-        return continuous_roll_sessions(load_from, exp.end_date, unadjusted=exp.symbol,
-                                        additive=exp.symbol[:-1] + "D", server_tz=exp.server_tz)
-    except Exception as exc:  # terminal offline: report it, the backtest itself still runs
+        table = continuous_roll_sessions(load_from, exp.end_date, unadjusted=exp.symbol,
+                                         additive=exp.symbol[:-1] + "D", server_tz=exp.server_tz)
+    except Exception as exc:  # terminal offline: use the cache, else report it
+        cached = _load_roll_cache(path, load_from, exp.end_date)
+        if cached is not None:
+            notes.append(f"Contract rolls read from the local cache ({path.name}); "
+                         f"terminal unavailable: {exc}")
+            return cached
         notes.append(f"Contract roll detection skipped: {exc}")
         return None
+    _save_roll_cache(path, load_from, exp.end_date, table)
+    return table
+
+
+def add_contract_column(data: pd.DataFrame, instrument: Instrument,
+                        rolls: pd.DataFrame | None) -> pd.DataFrame:
+    """Add ``contract``: 0, 1, 2... increasing at each roll session (constant 0 for cash
+    equities, which do not roll). Without roll metadata a futures series gets no column, so
+    strategies that need it refuse to guess."""
+    if not instrument.is_margined:
+        return data.assign(contract=0)
+    if rolls is None:
+        return data
+    roll_days = pd.to_datetime(pd.Series(sorted(rolls["session"]), dtype=object)).to_numpy()
+    days = pd.to_datetime(pd.Series(data["session"].to_numpy(), dtype=object)).to_numpy()
+    return data.assign(contract=np.searchsorted(roll_days, days, side="right"))
 
 
 def run_experiment(exp: Experiment, data: pd.DataFrame | None = None,
-                   data_report: DataReport | None = None) -> ExperimentResult:
-    """Load (unless ``data`` is given), run the strategy and backtest, and compute taxes."""
+                   data_report: DataReport | None = None, rolls: pd.DataFrame | None = None,
+                   ) -> ExperimentResult:
+    """Load (unless ``data`` is given), run the strategy and backtest, and compute taxes.
+
+    Contract rolls are looked up (MT5 ``$N`` series) unless ``rolls`` is given or ``data``
+    already has a ``contract`` column.
+    """
     notes: list[str] = []
     if data is None:
         data, data_report = load_experiment_data(exp)
     coverage = check_coverage(data, exp.start_date, exp.end_date)
-    rolls = _rolls(exp, notes)
+    if rolls is None and "contract" not in data.columns:
+        rolls = _rolls(exp, notes)
+    if "contract" not in data.columns:
+        data = add_contract_column(data, exp.instrument, rolls)
     signals = run_strategy(exp.strategy, data, exp.params)
     checks = check_no_lookahead(exp.strategy, data, exp.params)
     result = run_backtest(data, signals, exp.backtest_config())
@@ -277,6 +413,8 @@ def _fmt(value, unit: str = "") -> str:
         return f"{value:.2f}"
     if unit == "count":
         return f"{int(value):,}"
+    if unit == "rate":
+        return f"{value:,.1f}"
     if unit == "duration":
         total = int(pd.Timedelta(value).total_seconds())
         return f"{total // 3600}h {total % 3600 // 60:02d}m"
@@ -345,16 +483,44 @@ def _assumptions(exp: Experiment) -> list[list[str]]:
               f"R$ {exp.forced_close_fee_per_unit:,.2f} per unit, flatten at/after "
               f"{exp.broker_close_time}")
     rows += [
-        ["Entry cutoff / forced flatten", f"{exp.entry_cutoff} / {exp.flatten_time}",
-         "user setting"],
+        ["Entry cutoff / forced flatten", _session_rule_text(exp), "user setting"],
         ["Broker forced close (zeragem)", forced, "Clear cost table: R$ 20.00 per contract"],
         ["Fills", "next bar open, slippage against the trade", "engine rule (no look-ahead)"],
+        ["Entries", _entry_rules(exp), "strategy definition"],
+        ["Stop loss / take profit", _risk_text(exp), "user setting or strategy baseline"],
+        ["Maximum holding time", "off" if exp.max_holding_minutes is None
+         else f"{exp.max_holding_minutes:g} minutes", "user setting"],
         ["Income tax", f"{exp.tax_rate:.0%} of monthly net day-trade profit, losses carried",
          "IN RFB 1.585/2015"],
         ["IRRF (withheld)", f"{exp.withholding_rate:.0%} of each profitable session, credited",
          "IN RFB 1.585/2015"],
     ]
     return rows
+
+
+def _session_rule_text(exp: Experiment) -> str:
+    if exp.flatten_before_close is None:
+        return f"{exp.entry_cutoff} / {exp.flatten_time}"
+    return (f"{exp.entry_cutoff_before_close} / {exp.flatten_before_close} minutes before each "
+            "session's official close (e.g. 17:30 / 18:00 on an 18:25 close)")
+
+
+def _entry_rules(exp: Experiment) -> str:
+    flat = get_spec(exp.strategy).execution.get("entries_only_when_flat", False)
+    rules = ["only while flat" if flat else "reversals allowed"]
+    if exp.max_entries_per_session is not None:
+        rules.append(f"at most {exp.max_entries_per_session} filled per session")
+    return "; ".join(rules)
+
+
+def _risk_text(exp: Experiment) -> str:
+    if exp.stop_loss_points is None and exp.take_profit_points is None:
+        return "off"
+    def level(v):
+        return "off" if v is None else f"{v:g} points"
+    return (f"stop {level(exp.stop_loss_points)}, target {level(exp.take_profit_points)} from "
+            "the entry fill, rounded to the tick away from it; stop first when both are inside "
+            "one bar")
 
 
 def _monthly_table(monthly: pd.DataFrame) -> str:

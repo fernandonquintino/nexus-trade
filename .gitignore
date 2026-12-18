@@ -145,3 +145,8 @@ data/historical/*
 # Generated files: only the strategy reports (Markdown + PNG, no price data) are versioned.
 outputs/*
 !outputs/reports/
+
+# ---------------------------------------------------------------------------
+# Prompts
+# ---------------------------------------------------------------------------
+prompts/
