@@ -1,0 +1,1289 @@
+{
+ "frozen_at": "2026-12-18T02:18:42",
+ "fitted_on": {
+  "start": "2022-01-01",
+  "end": "2024-12-31"
+ },
+ "notes": {
+  "procedures_evaluated": 47,
+  "trials_in_selection_universe": 484,
+  "selection_rule": "plateau (median Sharpe of grid neighbours), at least 200/36 trades per month, top 1 per family, 5m",
+  "folds": [
+   "2023H1",
+   "2023H2",
+   "2024H1",
+   "2024H2"
+  ],
+  "store_until": "2024-12-31"
+ },
+ "families": {
+  "moving_average_crossover": {
+   "baseline": {
+    "run_id": "cc1235463569",
+    "slug": "moving_average_sw_9_lw_21_rr",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "moving_average_crossover",
+     "params": {
+      "short_window": 9,
+      "long_window": 21,
+      "reset_each_session": false,
+      "reset_on_roll": true,
+      "legacy_equality": false
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": null,
+     "take_profit_points": null,
+     "max_holding_minutes": null,
+     "max_entries_per_session": null,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "selected": {
+    "run_id": "f2b9bcc376c6",
+    "slug": "moving_average_sw_50_lw_200_rr",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "moving_average_crossover",
+     "params": {
+      "short_window": 50,
+      "long_window": 200,
+      "reset_each_session": false,
+      "reset_on_roll": true,
+      "legacy_equality": false
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": null,
+     "take_profit_points": null,
+     "max_holding_minutes": null,
+     "max_entries_per_session": null,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "gate": {
+    "feature": "vol20",
+    "enabled": [
+     1.0
+    ],
+    "train_sharpe": 0.6348121770590993,
+    "train_sharpe_ungated": -0.7910107642878088
+   },
+   "tercile_edges": {
+    "vol20": [
+     0.013355563485590876,
+     0.017601951683372495
+    ],
+    "trend20": [
+     -1.8251880867852428,
+     1.387879690638883
+    ],
+    "range_expansion": [
+     0.8133500311847887,
+     1.080927635717482
+    ],
+    "gap": [
+     -0.12284822681404348,
+     0.12828378448447508
+    ],
+    "volume20": [
+     15098589.116666667,
+     16295606.683333334
+    ]
+   },
+   "session_rule": {
+    "daily_loss_limit": 50.0,
+    "max_consecutive_losses": null
+   },
+   "suspension_window": 20,
+   "vol_stop": {
+    "stop_range_k": 0.5,
+    "target_range_mult": 2.0,
+    "run": {
+     "run_id": "dbf264cb4bc8",
+     "slug": "moving_average_sw_9_lw_21_rr_srk_0p5_trm_2",
+     "experiment": {
+      "symbol": "WIN$N",
+      "start": "2022-01-01",
+      "end": "2026-12-16",
+      "instrument": "WIN (mini Ibovespa future)",
+      "source": "mt5",
+      "data_file": null,
+      "timeframe": "5m",
+      "warmup_days": 4,
+      "server_tz": "America/Sao_Paulo",
+      "strategy": "moving_average_crossover",
+      "params": {
+       "short_window": 9,
+       "long_window": 21,
+       "reset_each_session": false,
+       "reset_on_roll": true,
+       "legacy_equality": false
+      },
+      "initial_capital": 10000.0,
+      "capital_allocation": 1.0,
+      "contracts": 1,
+      "lot_size": null,
+      "fixed_per_order": 0.0,
+      "proportional_bps": 0.0,
+      "slippage_bps": 0.0,
+      "brokerage_per_side": 0.0,
+      "exchange_fee_per_side": 0.25,
+      "slippage_ticks_per_side": 0.5,
+      "forced_close_fee_per_unit": 0.0,
+      "broker_close_time": null,
+      "entry_cutoff": "17:30",
+      "flatten_time": "18:00",
+      "entry_cutoff_before_close": 55,
+      "flatten_before_close": 25,
+      "stop_loss_points": null,
+      "take_profit_points": null,
+      "max_holding_minutes": null,
+      "max_entries_per_session": null,
+      "enforce_margin": false,
+      "stop_range_k": 0.5,
+      "target_range_mult": 2.0,
+      "tax_rate": 0.2,
+      "withholding_rate": 0.01
+     }
+    }
+   }
+  },
+  "ema_crossover": {
+   "baseline": {
+    "run_id": "ab30ab2a686c",
+    "slug": "ema_sw_9_lw_21_rr",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "ema_crossover",
+     "params": {
+      "short_window": 9,
+      "long_window": 21,
+      "reset_each_session": false,
+      "reset_on_roll": true
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": null,
+     "take_profit_points": null,
+     "max_holding_minutes": null,
+     "max_entries_per_session": null,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "selected": {
+    "run_id": "edafc773ed9a",
+    "slug": "ema_sw_20_lw_50_rs",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "ema_crossover",
+     "params": {
+      "short_window": 20,
+      "long_window": 50,
+      "reset_each_session": true,
+      "reset_on_roll": false
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": null,
+     "take_profit_points": null,
+     "max_holding_minutes": null,
+     "max_entries_per_session": null,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "gate": {
+    "feature": "vol20",
+    "enabled": [
+     1.0
+    ],
+    "train_sharpe": 0.7693434909960857,
+    "train_sharpe_ungated": -1.056945694385033
+   },
+   "tercile_edges": {
+    "vol20": [
+     0.013355563485590876,
+     0.017601951683372495
+    ],
+    "trend20": [
+     -1.8251880867852428,
+     1.387879690638883
+    ],
+    "range_expansion": [
+     0.8133500311847887,
+     1.080927635717482
+    ],
+    "gap": [
+     -0.12284822681404348,
+     0.12828378448447508
+    ],
+    "volume20": [
+     15098589.116666667,
+     16295606.683333334
+    ]
+   },
+   "session_rule": {
+    "daily_loss_limit": null,
+    "max_consecutive_losses": 2
+   },
+   "suspension_window": 60,
+   "vol_stop": {
+    "stop_range_k": 0.5,
+    "target_range_mult": 1.0,
+    "run": {
+     "run_id": "19f86e34d357",
+     "slug": "ema_sw_9_lw_21_rr_srk_0p5_trm_1",
+     "experiment": {
+      "symbol": "WIN$N",
+      "start": "2022-01-01",
+      "end": "2026-12-16",
+      "instrument": "WIN (mini Ibovespa future)",
+      "source": "mt5",
+      "data_file": null,
+      "timeframe": "5m",
+      "warmup_days": 4,
+      "server_tz": "America/Sao_Paulo",
+      "strategy": "ema_crossover",
+      "params": {
+       "short_window": 9,
+       "long_window": 21,
+       "reset_each_session": false,
+       "reset_on_roll": true
+      },
+      "initial_capital": 10000.0,
+      "capital_allocation": 1.0,
+      "contracts": 1,
+      "lot_size": null,
+      "fixed_per_order": 0.0,
+      "proportional_bps": 0.0,
+      "slippage_bps": 0.0,
+      "brokerage_per_side": 0.0,
+      "exchange_fee_per_side": 0.25,
+      "slippage_ticks_per_side": 0.5,
+      "forced_close_fee_per_unit": 0.0,
+      "broker_close_time": null,
+      "entry_cutoff": "17:30",
+      "flatten_time": "18:00",
+      "entry_cutoff_before_close": 55,
+      "flatten_before_close": 25,
+      "stop_loss_points": null,
+      "take_profit_points": null,
+      "max_holding_minutes": null,
+      "max_entries_per_session": null,
+      "enforce_margin": false,
+      "stop_range_k": 0.5,
+      "target_range_mult": 1.0,
+      "tax_rate": 0.2,
+      "withholding_rate": 0.01
+     }
+    }
+   }
+  },
+  "donchian_breakout": {
+   "baseline": {
+    "run_id": "93c1ef8a838f",
+    "slug": "donchian_w_20_buf_0_rr",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "donchian_breakout",
+     "params": {
+      "window": 20,
+      "breakout_buffer": 0.0,
+      "reset_each_session": false,
+      "reset_on_roll": true
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": null,
+     "take_profit_points": null,
+     "max_holding_minutes": null,
+     "max_entries_per_session": null,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "selected": {
+    "run_id": "9c5e52a15b32",
+    "slug": "donchian_w_100_buf_20_rr",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "donchian_breakout",
+     "params": {
+      "window": 100,
+      "breakout_buffer": 20.0,
+      "reset_each_session": false,
+      "reset_on_roll": true
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": null,
+     "take_profit_points": null,
+     "max_holding_minutes": null,
+     "max_entries_per_session": null,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "gate": {
+    "feature": "trend20",
+    "enabled": [
+     1.0
+    ],
+    "train_sharpe": 0.6223430514989464,
+    "train_sharpe_ungated": -0.4193435176396129
+   },
+   "tercile_edges": {
+    "vol20": [
+     0.013355563485590876,
+     0.017601951683372495
+    ],
+    "trend20": [
+     -1.8251880867852428,
+     1.387879690638883
+    ],
+    "range_expansion": [
+     0.8133500311847887,
+     1.080927635717482
+    ],
+    "gap": [
+     -0.12284822681404348,
+     0.12828378448447508
+    ],
+    "volume20": [
+     15098589.116666667,
+     16295606.683333334
+    ]
+   },
+   "session_rule": {
+    "daily_loss_limit": null,
+    "max_consecutive_losses": 2
+   },
+   "suspension_window": null,
+   "vol_stop": {
+    "stop_range_k": 0.5,
+    "target_range_mult": 1.0,
+    "run": {
+     "run_id": "e773c8487c83",
+     "slug": "donchian_w_20_buf_0_rr_srk_0p5_trm_1",
+     "experiment": {
+      "symbol": "WIN$N",
+      "start": "2022-01-01",
+      "end": "2026-12-16",
+      "instrument": "WIN (mini Ibovespa future)",
+      "source": "mt5",
+      "data_file": null,
+      "timeframe": "5m",
+      "warmup_days": 4,
+      "server_tz": "America/Sao_Paulo",
+      "strategy": "donchian_breakout",
+      "params": {
+       "window": 20,
+       "breakout_buffer": 0.0,
+       "reset_each_session": false,
+       "reset_on_roll": true
+      },
+      "initial_capital": 10000.0,
+      "capital_allocation": 1.0,
+      "contracts": 1,
+      "lot_size": null,
+      "fixed_per_order": 0.0,
+      "proportional_bps": 0.0,
+      "slippage_bps": 0.0,
+      "brokerage_per_side": 0.0,
+      "exchange_fee_per_side": 0.25,
+      "slippage_ticks_per_side": 0.5,
+      "forced_close_fee_per_unit": 0.0,
+      "broker_close_time": null,
+      "entry_cutoff": "17:30",
+      "flatten_time": "18:00",
+      "entry_cutoff_before_close": 55,
+      "flatten_before_close": 25,
+      "stop_loss_points": null,
+      "take_profit_points": null,
+      "max_holding_minutes": null,
+      "max_entries_per_session": null,
+      "enforce_margin": false,
+      "stop_range_k": 0.5,
+      "target_range_mult": 1.0,
+      "tax_rate": 0.2,
+      "withholding_rate": 0.01
+     }
+    }
+   }
+  },
+  "bollinger_reversion": {
+   "baseline": {
+    "run_id": "b3d0d01a7258",
+    "slug": "bollinger_w_20_k_2_rr",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "bollinger_reversion",
+     "params": {
+      "window": 20,
+      "num_std": 2.0,
+      "reset_each_session": false,
+      "reset_on_roll": true
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": null,
+     "take_profit_points": null,
+     "max_holding_minutes": null,
+     "max_entries_per_session": null,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "selected": {
+    "run_id": "c5d1a5668544",
+    "slug": "bollinger_w_50_k_1p5_rr",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "bollinger_reversion",
+     "params": {
+      "window": 50,
+      "num_std": 1.5,
+      "reset_each_session": false,
+      "reset_on_roll": true
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": null,
+     "take_profit_points": null,
+     "max_holding_minutes": null,
+     "max_entries_per_session": null,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "gate": {
+    "feature": "range_expansion",
+    "enabled": [
+     1.0,
+     2.0
+    ],
+    "train_sharpe": 0.5016019750458581,
+    "train_sharpe_ungated": -0.12675224355757497
+   },
+   "tercile_edges": {
+    "vol20": [
+     0.013355563485590876,
+     0.017601951683372495
+    ],
+    "trend20": [
+     -1.8251880867852428,
+     1.387879690638883
+    ],
+    "range_expansion": [
+     0.8133500311847887,
+     1.080927635717482
+    ],
+    "gap": [
+     -0.12284822681404348,
+     0.12828378448447508
+    ],
+    "volume20": [
+     15098589.116666667,
+     16295606.683333334
+    ]
+   },
+   "session_rule": {
+    "daily_loss_limit": 50.0,
+    "max_consecutive_losses": null
+   },
+   "suspension_window": null,
+   "vol_stop": {
+    "stop_range_k": 0.5,
+    "target_range_mult": 2.0,
+    "run": {
+     "run_id": "8eee8c462d3d",
+     "slug": "bollinger_w_20_k_2_rr_srk_0p5_trm_2",
+     "experiment": {
+      "symbol": "WIN$N",
+      "start": "2022-01-01",
+      "end": "2026-12-16",
+      "instrument": "WIN (mini Ibovespa future)",
+      "source": "mt5",
+      "data_file": null,
+      "timeframe": "5m",
+      "warmup_days": 4,
+      "server_tz": "America/Sao_Paulo",
+      "strategy": "bollinger_reversion",
+      "params": {
+       "window": 20,
+       "num_std": 2.0,
+       "reset_each_session": false,
+       "reset_on_roll": true
+      },
+      "initial_capital": 10000.0,
+      "capital_allocation": 1.0,
+      "contracts": 1,
+      "lot_size": null,
+      "fixed_per_order": 0.0,
+      "proportional_bps": 0.0,
+      "slippage_bps": 0.0,
+      "brokerage_per_side": 0.0,
+      "exchange_fee_per_side": 0.25,
+      "slippage_ticks_per_side": 0.5,
+      "forced_close_fee_per_unit": 0.0,
+      "broker_close_time": null,
+      "entry_cutoff": "17:30",
+      "flatten_time": "18:00",
+      "entry_cutoff_before_close": 55,
+      "flatten_before_close": 25,
+      "stop_loss_points": null,
+      "take_profit_points": null,
+      "max_holding_minutes": null,
+      "max_entries_per_session": null,
+      "enforce_margin": false,
+      "stop_range_k": 0.5,
+      "target_range_mult": 2.0,
+      "tax_rate": 0.2,
+      "withholding_rate": 0.01
+     }
+    }
+   }
+  },
+  "rsi_reversion": {
+   "baseline": {
+    "run_id": "8cef63e21392",
+    "slug": "rsi_w_14_lo_30_up_70_rr",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "rsi_reversion",
+     "params": {
+      "window": 14,
+      "lower": 30.0,
+      "upper": 70.0,
+      "reset_each_session": false,
+      "reset_on_roll": true
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": null,
+     "take_profit_points": null,
+     "max_holding_minutes": null,
+     "max_entries_per_session": null,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "selected": {
+    "run_id": "4ee83381e589",
+    "slug": "rsi_w_21_lo_40_up_60_rr",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "rsi_reversion",
+     "params": {
+      "window": 21,
+      "lower": 40.0,
+      "upper": 60.0,
+      "reset_each_session": false,
+      "reset_on_roll": true
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": null,
+     "take_profit_points": null,
+     "max_holding_minutes": null,
+     "max_entries_per_session": null,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "gate": {
+    "feature": "gap",
+    "enabled": [
+     0.0
+    ],
+    "train_sharpe": 0.5838325325990572,
+    "train_sharpe_ungated": -0.10738619950676354
+   },
+   "tercile_edges": {
+    "vol20": [
+     0.013355563485590876,
+     0.017601951683372495
+    ],
+    "trend20": [
+     -1.8251880867852428,
+     1.387879690638883
+    ],
+    "range_expansion": [
+     0.8133500311847887,
+     1.080927635717482
+    ],
+    "gap": [
+     -0.12284822681404348,
+     0.12828378448447508
+    ],
+    "volume20": [
+     15098589.116666667,
+     16295606.683333334
+    ]
+   },
+   "session_rule": {
+    "daily_loss_limit": 50.0,
+    "max_consecutive_losses": null
+   },
+   "suspension_window": null,
+   "vol_stop": {
+    "stop_range_k": 1.0,
+    "target_range_mult": 1.0,
+    "run": {
+     "run_id": "4a9fefd78c36",
+     "slug": "rsi_w_14_lo_30_up_70_rr_srk_1_trm_1",
+     "experiment": {
+      "symbol": "WIN$N",
+      "start": "2022-01-01",
+      "end": "2026-12-16",
+      "instrument": "WIN (mini Ibovespa future)",
+      "source": "mt5",
+      "data_file": null,
+      "timeframe": "5m",
+      "warmup_days": 4,
+      "server_tz": "America/Sao_Paulo",
+      "strategy": "rsi_reversion",
+      "params": {
+       "window": 14,
+       "lower": 30.0,
+       "upper": 70.0,
+       "reset_each_session": false,
+       "reset_on_roll": true
+      },
+      "initial_capital": 10000.0,
+      "capital_allocation": 1.0,
+      "contracts": 1,
+      "lot_size": null,
+      "fixed_per_order": 0.0,
+      "proportional_bps": 0.0,
+      "slippage_bps": 0.0,
+      "brokerage_per_side": 0.0,
+      "exchange_fee_per_side": 0.25,
+      "slippage_ticks_per_side": 0.5,
+      "forced_close_fee_per_unit": 0.0,
+      "broker_close_time": null,
+      "entry_cutoff": "17:30",
+      "flatten_time": "18:00",
+      "entry_cutoff_before_close": 55,
+      "flatten_before_close": 25,
+      "stop_loss_points": null,
+      "take_profit_points": null,
+      "max_holding_minutes": null,
+      "max_entries_per_session": null,
+      "enforce_margin": false,
+      "stop_range_k": 1.0,
+      "target_range_mult": 1.0,
+      "tax_rate": 0.2,
+      "withholding_rate": 0.01
+     }
+    }
+   }
+  },
+  "opening_range_breakout": {
+   "baseline": {
+    "run_id": "7f8ef8dc4a25",
+    "slug": "orb_rm_15_buf_0_me_1_sl_150_tp_150",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "opening_range_breakout",
+     "params": {
+      "range_minutes": 15,
+      "breakout_buffer": 0.0
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": 150.0,
+     "take_profit_points": 150.0,
+     "max_holding_minutes": null,
+     "max_entries_per_session": 1,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "selected": {
+    "run_id": "9a5f6b66116e",
+    "slug": "orb_rm_5_buf_0_me_1_sl_150_tp_150",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "opening_range_breakout",
+     "params": {
+      "range_minutes": 5,
+      "breakout_buffer": 0.0
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": 150.0,
+     "take_profit_points": 150.0,
+     "max_holding_minutes": null,
+     "max_entries_per_session": 1,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "gate": null,
+   "tercile_edges": {
+    "vol20": [
+     0.013355563485590876,
+     0.017601951683372495
+    ],
+    "trend20": [
+     -1.8251880867852428,
+     1.387879690638883
+    ],
+    "range_expansion": [
+     0.8133500311847887,
+     1.080927635717482
+    ],
+    "gap": [
+     -0.12284822681404348,
+     0.12828378448447508
+    ],
+    "volume20": [
+     15098589.116666667,
+     16295606.683333334
+    ]
+   },
+   "session_rule": {
+    "daily_loss_limit": null,
+    "max_consecutive_losses": null
+   },
+   "suspension_window": 10,
+   "vol_stop": {
+    "stop_range_k": 0.25,
+    "target_range_mult": null,
+    "run": {
+     "run_id": "735f1d4a2c38",
+     "slug": "orb_rm_15_buf_0_me_1_sl_150_tp_150_srk_0p25",
+     "experiment": {
+      "symbol": "WIN$N",
+      "start": "2022-01-01",
+      "end": "2026-12-16",
+      "instrument": "WIN (mini Ibovespa future)",
+      "source": "mt5",
+      "data_file": null,
+      "timeframe": "5m",
+      "warmup_days": 4,
+      "server_tz": "America/Sao_Paulo",
+      "strategy": "opening_range_breakout",
+      "params": {
+       "range_minutes": 15,
+       "breakout_buffer": 0.0
+      },
+      "initial_capital": 10000.0,
+      "capital_allocation": 1.0,
+      "contracts": 1,
+      "lot_size": null,
+      "fixed_per_order": 0.0,
+      "proportional_bps": 0.0,
+      "slippage_bps": 0.0,
+      "brokerage_per_side": 0.0,
+      "exchange_fee_per_side": 0.25,
+      "slippage_ticks_per_side": 0.5,
+      "forced_close_fee_per_unit": 0.0,
+      "broker_close_time": null,
+      "entry_cutoff": "17:30",
+      "flatten_time": "18:00",
+      "entry_cutoff_before_close": 55,
+      "flatten_before_close": 25,
+      "stop_loss_points": 150.0,
+      "take_profit_points": 150.0,
+      "max_holding_minutes": null,
+      "max_entries_per_session": 1,
+      "enforce_margin": false,
+      "stop_range_k": 0.25,
+      "tax_rate": 0.2,
+      "withholding_rate": 0.01
+     }
+    }
+   }
+  },
+  "opening_gap_reversal": {
+   "baseline": {
+    "run_id": "4e42b9b055ff",
+    "slug": "opening_gap_mg_300_me_1_sl_150_tp_150",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "opening_gap_reversal",
+     "params": {
+      "min_gap": 300.0
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": 150.0,
+     "take_profit_points": 150.0,
+     "max_holding_minutes": null,
+     "max_entries_per_session": 1,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "selected": {
+    "run_id": "fa7d46e22579",
+    "slug": "opening_gap_mg_500_me_1_sl_150_tp_150",
+    "experiment": {
+     "symbol": "WIN$N",
+     "start": "2022-01-01",
+     "end": "2026-12-16",
+     "instrument": "WIN (mini Ibovespa future)",
+     "source": "mt5",
+     "data_file": null,
+     "timeframe": "5m",
+     "warmup_days": 4,
+     "server_tz": "America/Sao_Paulo",
+     "strategy": "opening_gap_reversal",
+     "params": {
+      "min_gap": 500.0
+     },
+     "initial_capital": 10000.0,
+     "capital_allocation": 1.0,
+     "contracts": 1,
+     "lot_size": null,
+     "fixed_per_order": 0.0,
+     "proportional_bps": 0.0,
+     "slippage_bps": 0.0,
+     "brokerage_per_side": 0.0,
+     "exchange_fee_per_side": 0.25,
+     "slippage_ticks_per_side": 0.5,
+     "forced_close_fee_per_unit": 0.0,
+     "broker_close_time": null,
+     "entry_cutoff": "17:30",
+     "flatten_time": "18:00",
+     "entry_cutoff_before_close": 55,
+     "flatten_before_close": 25,
+     "stop_loss_points": 150.0,
+     "take_profit_points": 150.0,
+     "max_holding_minutes": null,
+     "max_entries_per_session": 1,
+     "enforce_margin": false,
+     "tax_rate": 0.2,
+     "withholding_rate": 0.01
+    }
+   },
+   "gate": {
+    "feature": "gap",
+    "enabled": [
+     1.0
+    ],
+    "train_sharpe": 1.0060078604509104,
+    "train_sharpe_ungated": -0.7859548115846164
+   },
+   "tercile_edges": {
+    "vol20": [
+     0.013355563485590876,
+     0.017601951683372495
+    ],
+    "trend20": [
+     -1.8251880867852428,
+     1.387879690638883
+    ],
+    "range_expansion": [
+     0.8133500311847887,
+     1.080927635717482
+    ],
+    "gap": [
+     -0.12284822681404348,
+     0.12828378448447508
+    ],
+    "volume20": [
+     15098589.116666667,
+     16295606.683333334
+    ]
+   },
+   "session_rule": {
+    "daily_loss_limit": null,
+    "max_consecutive_losses": null
+   },
+   "suspension_window": 60,
+   "vol_stop": {
+    "stop_range_k": 0.25,
+    "target_range_mult": null,
+    "run": {
+     "run_id": "9542f4d86c11",
+     "slug": "opening_gap_mg_300_me_1_sl_150_tp_150_srk_0p25",
+     "experiment": {
+      "symbol": "WIN$N",
+      "start": "2022-01-01",
+      "end": "2026-12-16",
+      "instrument": "WIN (mini Ibovespa future)",
+      "source": "mt5",
+      "data_file": null,
+      "timeframe": "5m",
+      "warmup_days": 4,
+      "server_tz": "America/Sao_Paulo",
+      "strategy": "opening_gap_reversal",
+      "params": {
+       "min_gap": 300.0
+      },
+      "initial_capital": 10000.0,
+      "capital_allocation": 1.0,
+      "contracts": 1,
+      "lot_size": null,
+      "fixed_per_order": 0.0,
+      "proportional_bps": 0.0,
+      "slippage_bps": 0.0,
+      "brokerage_per_side": 0.0,
+      "exchange_fee_per_side": 0.25,
+      "slippage_ticks_per_side": 0.5,
+      "forced_close_fee_per_unit": 0.0,
+      "broker_close_time": null,
+      "entry_cutoff": "17:30",
+      "flatten_time": "18:00",
+      "entry_cutoff_before_close": 55,
+      "flatten_before_close": 25,
+      "stop_loss_points": 150.0,
+      "take_profit_points": 150.0,
+      "max_holding_minutes": null,
+      "max_entries_per_session": 1,
+      "enforce_margin": false,
+      "stop_range_k": 0.25,
+      "tax_rate": 0.2,
+      "withholding_rate": 0.01
+     }
+    }
+   }
+  }
+ },
+ "ensembles": {
+  "ens_equal": {
+   "cc1235463569": 0.14285714285714285,
+   "ab30ab2a686c": 0.14285714285714285,
+   "93c1ef8a838f": 0.14285714285714285,
+   "b3d0d01a7258": 0.14285714285714285,
+   "8cef63e21392": 0.14285714285714285,
+   "7f8ef8dc4a25": 0.14285714285714285,
+   "4e42b9b055ff": 0.14285714285714285
+  },
+  "ens_inverse_vol": {
+   "cc1235463569": 0.04324176045956744,
+   "ab30ab2a686c": 0.04535375728463896,
+   "93c1ef8a838f": 0.04104876913371091,
+   "b3d0d01a7258": 0.05257581469311231,
+   "8cef63e21392": 0.07834294692477077,
+   "7f8ef8dc4a25": 0.31062674932310663,
+   "4e42b9b055ff": 0.428810202181093
+  },
+  "ens_selected": {
+   "f2b9bcc376c6": 0.14285714285714285,
+   "edafc773ed9a": 0.14285714285714285,
+   "9c5e52a15b32": 0.14285714285714285,
+   "c5d1a5668544": 0.14285714285714285,
+   "4ee83381e589": 0.14285714285714285,
+   "9a5f6b66116e": 0.14285714285714285,
+   "fa7d46e22579": 0.14285714285714285
+  },
+  "ens_positive": {},
+  "ens_trend_reversion": {
+   "cc1235463569": 0.125,
+   "ab30ab2a686c": 0.125,
+   "93c1ef8a838f": 0.125,
+   "7f8ef8dc4a25": 0.125,
+   "b3d0d01a7258": 0.16666666666666666,
+   "8cef63e21392": 0.16666666666666666,
+   "4e42b9b055ff": 0.16666666666666666
+  }
+ }
+}
