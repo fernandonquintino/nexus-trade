@@ -133,6 +133,17 @@ class BacktestConfig:
     max_holding_minutes: float | None = None  # None = hold until a signal or the session close
     max_entries_per_session: int | None = None  # filled entries; None = unlimited
     entries_only_when_flat: bool = False  # ignore long/short targets while a position is open
+    # Research runs set False: the requested contracts trade whatever the equity (it may go
+    # negative); capital is then measured afterwards (metrics.capital_metrics).
+    enforce_margin: bool = True
+    # Session rules on REALIZED P&L, checked when an entry would fill (exits filling at the
+    # same open count first): no new entry once the day's net <= -daily_loss_limit, or after
+    # max_consecutive_losses losing trades in a row that day. Open positions run normally.
+    daily_loss_limit: float | None = None
+    max_consecutive_losses: int | None = None
+    # Deduct IRRF (session end) and DARF (due date) from cash during the run, so later margin
+    # checks see them (executable after-tax runs). Refunds are never cash.
+    taxes_in_cash: bool = False
 
     def __post_init__(self):
         if self.initial_capital <= 0:
@@ -159,6 +170,12 @@ class BacktestConfig:
             value = getattr(self, name)
             if value is not None and not value > 0:
                 raise ValueError(f"{name} must be positive (use None to disable it)")
+        if self.daily_loss_limit is not None and not self.daily_loss_limit > 0:
+            raise ValueError("daily_loss_limit must be positive (use None to disable it)")
+        if self.max_consecutive_losses is not None and (
+                not isinstance(self.max_consecutive_losses, int)
+                or self.max_consecutive_losses < 1):
+            raise ValueError("max_consecutive_losses must be a positive integer or None")
         if self.max_entries_per_session is not None and (
                 not isinstance(self.max_entries_per_session, int)
                 or self.max_entries_per_session < 1):
@@ -226,17 +243,26 @@ def round_to_tick(price: float, tick: float, direction: int) -> float:
     return round(steps * tick, 10)
 
 
-def risk_levels(entry_price: float, side: int, config: "BacktestConfig") -> tuple[float, float]:
+def risk_levels(entry_price: float, side: int, config: "BacktestConfig",
+                stop_points: float | None = None,
+                target_points: float | None = None) -> tuple[float, float]:
     """(stop, target) for a position entered at ``entry_price``; NaN where disabled.
 
-    Both are rounded to the tick away from the entry (a wider stop and a farther target).
+    ``stop_points`` / ``target_points`` (from the signals' optional columns of the same name,
+    at the entry signal bar) override the config for this entry; NaN means "use the config",
+    infinity means "none for this entry". Both are rounded to the tick away from the entry (a
+    wider stop and a farther target).
     """
     tick = config.instrument.tick_size
+    if stop_points is None or np.isnan(stop_points):
+        stop_points = config.stop_loss_points
+    if target_points is None or np.isnan(target_points):
+        target_points = config.take_profit_points
     stop = target = np.nan
-    if config.stop_loss_points is not None:
-        stop = round_to_tick(entry_price - side * config.stop_loss_points, tick, -side)
-    if config.take_profit_points is not None:
-        target = round_to_tick(entry_price + side * config.take_profit_points, tick, side)
+    if stop_points is not None and np.isfinite(stop_points):
+        stop = round_to_tick(entry_price - side * stop_points, tick, -side)
+    if target_points is not None and np.isfinite(target_points):
+        target = round_to_tick(entry_price + side * target_points, tick, side)
     return stop, target
 
 
@@ -302,7 +328,11 @@ def run_backtest(
     closes = data["close"].to_numpy(dtype=float)
     tgt = targets.to_numpy(dtype=float)
     exit_long, exit_short = exit_masks(signals)
-    has_levels = config.stop_loss_points is not None or config.take_profit_points is not None
+    level_columns = {name: (signals[name].to_numpy(dtype=float)
+                            if isinstance(signals, pd.DataFrame) and name in signals.columns
+                            else None) for name in ("stop_points", "target_points")}
+    has_levels = (config.stop_loss_points is not None or config.take_profit_points is not None
+                  or any(v is not None for v in level_columns.values()))
     max_hold = (pd.Timedelta(minutes=config.max_holding_minutes)
                 if config.max_holding_minutes is not None else None)
     minute = np.asarray(ts.hour * 60 + ts.minute)
@@ -329,6 +359,15 @@ def run_backtest(
     last_of_session = np.append(sessions[1:] != sessions[:-1], True)
 
     cash = float(config.initial_capital)
+    tax = due_dates = None
+    if config.taxes_in_cash:
+        from nexus_trade.taxes import TaxAccount, darf_due_dates
+        tax = TaxAccount()
+        due_dates = darf_due_dates(sorted(set(sessions[in_period])))
+    month_of = {d: pd.Period(d, "M") for d in set(sessions[in_period])}
+    session_net: dict = {}  # session -> realized net
+    losing_streak: dict = {}  # session -> consecutive losing trades
+    cum_taxes = 0.0
     position: dict | None = None
     pending: dict | None = None
     realized = cum_fees = cum_slippage = 0.0
@@ -339,7 +378,7 @@ def run_backtest(
     row_of[period_index] = np.arange(len(period_index))
     book = {name: np.zeros(len(period_index)) for name in (
         "cash", "quantity", "position_value", "unrealized_pnl", "realized_pnl", "cum_fees",
-        "cum_slippage")}
+        "cum_slippage", "cum_taxes", "adverse")}
     ts_ns = ts.as_unit("ns").asi8  # nanoseconds, whatever the index resolution
     entries_filled: dict = {}  # session -> filled entries
 
@@ -392,10 +431,20 @@ def run_backtest(
 
     def open_position(i: int, j: int, side: int, quantity: int) -> None:
         nonlocal cash, position
+        day = sessions[i]
+        if (config.daily_loss_limit is not None
+                and session_net.get(day, 0.0) <= -config.daily_loss_limit):
+            cancel(j, side, f"daily loss limit reached ({config.daily_loss_limit:g})")
+            return
+        if (config.max_consecutive_losses is not None
+                and losing_streak.get(day, 0) >= config.max_consecutive_losses):
+            cancel(j, side, f"{config.max_consecutive_losses} consecutive losses today")
+            return
         price = costs.fill_price(opens[i], side)
         if margined:
-            quantity = _margin_quantity(cash * config.capital_allocation, quantity,
-                                        instrument.margin_per_unit, lot)
+            if config.enforce_margin:
+                quantity = _margin_quantity(cash * config.capital_allocation, quantity,
+                                            instrument.margin_per_unit, lot)
             if quantity == 0:
                 cancel(j, side, "insufficient margin at execution")
                 return
@@ -408,7 +457,10 @@ def run_backtest(
         order = fill(i, side, quantity, "entry", "signal", j)
         notional = quantity * order["fill_price"] * mult
         cash -= order["fees"] if margined else notional + order["fees"]
-        stop, target = risk_levels(order["fill_price"], side, config)
+        stop, target = risk_levels(
+            order["fill_price"], side, config,
+            *(None if level_columns[k] is None else level_columns[k][j]
+              for k in ("stop_points", "target_points")))
         position = {
             "side": side, "signal_time": ts[j], "entry_time": ts[i], "entry_index": i,
             "quantity": quantity, "entry_bar_open": opens[i], "entry_price": order["fill_price"],
@@ -439,6 +491,9 @@ def run_backtest(
         net = (p["side"] * p["quantity"] * (exit_price - p["entry_price"]) * mult
                - p["entry_fees"] - exit_order["fees"])
         realized += net
+        day = sessions[i]
+        session_net[day] = session_net.get(day, 0.0) + net
+        losing_streak[day] = losing_streak.get(day, 0) + 1 if net < 0 else 0
         trades.append({
             "session": sessions[i],
             "direction": "long" if p["side"] == LONG else "short",
@@ -490,6 +545,8 @@ def run_backtest(
 
     def plan_quantity(i: int, side: int) -> tuple[int, str]:
         """Quantity for an entry decided at bar i's close (0 with a reason if none)."""
+        if margined and not config.enforce_margin:
+            return config.contracts or lot, ""
         if margined:
             wanted = config.contracts or lot
             equity = equity_at(closes[i])
@@ -536,6 +593,17 @@ def run_backtest(
         if position is not None and has_levels:
             check_levels(i)
 
+        # 2c) Taxes in cash at the session's last bar (positions are flat by then).
+        if tax is not None and in_period[i] and last_of_session[i]:
+            day = sessions[i]
+            paid = tax.session_end(session_net.get(day, 0.0))
+            nxt = i + 1
+            if nxt >= n or month_of.get(sessions[nxt]) != month_of[day]:
+                tax.month_end(month_of[day], due_dates[month_of[day]])
+            paid += tax.pay_due(day)
+            cash -= paid
+            cum_taxes += paid
+
         # 3) Mark to market at the close.
         if in_period[i]:
             held = position["quantity"] * position["side"] if position else 0
@@ -552,6 +620,10 @@ def run_backtest(
             book["position_value"][r], book["unrealized_pnl"][r] = position_value, unrealized_pnl
             book["realized_pnl"][r], book["cum_fees"][r] = realized, cum_fees
             book["cum_slippage"][r] = cum_slippage
+            book["cum_taxes"][r] = cum_taxes
+            if position is not None:  # equity at the bar's extreme against the position
+                extreme = lows[i] if position["side"] == LONG else highs[i]
+                book["adverse"][r] = unrealized(extreme) - unrealized(closes[i])
         if position is not None and last_of_session[i]:
             raise RuntimeError(f"position still open at the end of session {sessions[i]}")
 
@@ -598,6 +670,8 @@ def run_backtest(
         "equity": book["cash"] + book["position_value"],
         "unrealized_pnl": book["unrealized_pnl"], "realized_pnl": book["realized_pnl"],
         "cum_fees": book["cum_fees"], "cum_slippage": book["cum_slippage"],
+        "cum_taxes": book["cum_taxes"],
+        "equity_low": book["cash"] + book["position_value"] + book["adverse"],
         "in_position": quantity != 0,
     }, index=ts[period_index].rename("timestamp"))
     trades_df = pd.DataFrame(trades, columns=_TRADE_COLUMNS)

@@ -70,7 +70,14 @@ SMA_WIN_PARAMS = {"short_window": 9, "long_window": 21, "reset_each_session": Tr
 # Engine settings a strategy may define as its baseline (see StrategySpec.execution), with the
 # abbreviations used in report file names.
 RISK_FIELDS = {"max_entries_per_session": "me", "stop_loss_points": "sl",
-               "take_profit_points": "tp", "max_holding_minutes": "mh"}
+               "take_profit_points": "tp", "max_holding_minutes": "mh",
+               "daily_loss_limit": "dll", "max_consecutive_losses": "mcl",
+               "stop_range_k": "srk", "target_range_mult": "trm"}
+# Fields added after run ids were first frozen: left out of the run-id record while at these
+# defaults, so earlier ids (e.g. a frozen selection) stay valid.
+LATER_FIELD_DEFAULTS = {"daily_loss_limit": None, "max_consecutive_losses": None,
+                        "enforce_margin": True, "taxes_in_cash": False,
+                        "stop_range_k": None, "target_range_mult": None}
 
 
 @dataclass(frozen=True)
@@ -114,6 +121,15 @@ class Experiment:
     take_profit_points: float | None = None
     max_holding_minutes: float | None = None
     max_entries_per_session: int | None = None
+    daily_loss_limit: float | None = None  # BRL of realized loss per session; no new entries
+    max_consecutive_losses: int | None = None  # losing trades in a row per session
+    # Capital: False = research run (contracts trade whatever the equity; see capital metrics)
+    enforce_margin: bool = True
+    taxes_in_cash: bool = False  # executable after-tax runs: IRRF/DARF leave cash during the run
+    # Volatility-scaled exits (research): stop = k x the average daily range (points) of the
+    # 20 previous sessions, known at the open; target = mult x the stop (None: no target).
+    stop_range_k: float | None = None
+    target_range_mult: float | None = None
     # Taxes
     tax_rate: float = DAY_TRADE_INCOME_TAX_RATE
     withholding_rate: float = DAY_TRADE_WITHHOLDING_RATE
@@ -208,6 +224,9 @@ class Experiment:
             take_profit_points=self.take_profit_points,
             max_holding_minutes=self.max_holding_minutes,
             max_entries_per_session=self.max_entries_per_session,
+            daily_loss_limit=self.daily_loss_limit,
+            max_consecutive_losses=self.max_consecutive_losses,
+            enforce_margin=self.enforce_margin, taxes_in_cash=self.taxes_in_cash,
             entries_only_when_flat=bool(
                 get_spec(self.strategy).execution.get("entries_only_when_flat", False)),
         )

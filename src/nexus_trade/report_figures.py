@@ -387,3 +387,102 @@ def period_chart(table: pd.DataFrame, names: tuple[str, str], title: str, xlabel
     ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(fmt))
     ax.legend(loc="lower right")
     return _save(fig, Path(path))
+
+
+# --------------------------------------------------------------------------- robustness charts
+
+
+def forest_chart(table: pd.DataFrame, title: str, xlabel: str, path, colors=None):
+    """Point estimates with interval whiskers, one row per item (index = label); columns
+    ``point``, ``lo``, ``hi``. A zero line marks 'no effect'."""
+    fig, ax = _figure(title, "", height=0.36 * len(table) + 1.4)
+    pos = np.arange(len(table))
+    for k, (name, row) in enumerate(table.iterrows()):
+        color = (colors or {}).get(name, BLUE)
+        ax.plot([row["lo"], row["hi"]], [k, k], color=color, linewidth=2,
+                solid_capstyle="round")
+        ax.plot([row["point"]], [k], "o", color=color, markersize=8,
+                markeredgecolor="white", markeredgewidth=2)
+    ax.axvline(0, color=INK_2, linewidth=1)
+    ax.set_yticks(pos, list(table.index))
+    ax.invert_yaxis()
+    ax.grid(axis="y", visible=False)
+    ax.set_xlabel(xlabel)
+    ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    return _save(fig, Path(path))
+
+
+def matrix_chart(values: pd.DataFrame, title: str, colorbar_label: str, path,
+                 text: pd.DataFrame | None = None, muted: pd.DataFrame | None = None,
+                 fmt=lambda v: f"{v:,.0f}", xlabel: str = "", ylabel: str = ""):
+    """Annotated diverging matrix (signed values, centred on zero); ``muted`` cells (True) are
+    drawn grey and hatched (e.g. too few observations to be evidence)."""
+    grid = values.to_numpy(dtype=float)
+    fig, ax = plt.subplots(figsize=(max(5.5, 0.9 * grid.shape[1] + 3.2),
+                                    0.42 * grid.shape[0] + 1.8), layout="constrained")
+    ax.grid(False)
+    image = _cells(ax, grid, _diverging_norm(values))
+    ax.invert_yaxis()
+    for r, c in np.ndindex(grid.shape):
+        if muted is not None and bool(muted.iat[r, c]):
+            ax.add_patch(matplotlib.patches.Rectangle(
+                (c - 0.5, r - 0.5), 1, 1, facecolor=SKIPPED, hatch="///", edgecolor="white",
+                linewidth=0))
+        label = text.iat[r, c] if text is not None else (
+            "" if np.isnan(grid[r, c]) else fmt(grid[r, c]))
+        ax.text(c, r, label, ha="center", va="center", fontsize=7, color=INK)
+    ax.set_xticks(range(grid.shape[1]), [str(c) for c in values.columns], rotation=30,
+                  ha="right")
+    ax.set_yticks(range(grid.shape[0]), [str(i) for i in values.index])
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    for side in ("top", "right", "left", "bottom"):
+        ax.spines[side].set_visible(False)
+    ax.set_title(title)
+    bar = fig.colorbar(image, ax=ax, shrink=0.85)
+    bar.set_label(colorbar_label)
+    bar.outline.set_visible(False)
+    return _save(fig, Path(path))
+
+
+def cumulative_chart(series: dict[str, pd.Series], colors: dict[str, str], title: str, path,
+                     boundaries=(), ylabel: str = "cumulative net P&L (BRL)"):
+    """Cumulative daily P&L lines, direct-labelled at their ends; dashed fold boundaries."""
+    fig, ax = _figure(title, ylabel, height=4.2)
+    ends = []
+    for name, s in series.items():
+        x = _session_dates(s.index)
+        y = s.cumsum().to_numpy()
+        ax.plot(x, y, color=colors.get(name, INK), linewidth=1.6, label=name)
+        ends.append((float(y[-1]) if len(y) else 0.0, name, x[-1] if len(x) else None))
+    for b in boundaries:
+        ax.axvline(pd.Timestamp(b), color=INK_2, linewidth=1, linestyle="--")
+    ax.axhline(0, color=INK_2, linewidth=1)
+    low, high = ax.get_ylim()
+    gap = (high - low) * 0.05
+    last = None
+    xs = [e[2] for e in ends if e[2] is not None]
+    if xs:
+        start = min(_session_dates(s.index)[0] for s in series.values() if len(s))
+        end = max(xs)
+        for y, name, x_end in sorted(ends):
+            y_text = y if last is None else max(y, last + gap)
+            ax.text(x_end + (end - start) * 0.01, y_text, f"{name}  {y:,.0f}", va="center",
+                    fontsize=8, color=INK)
+            last = y_text
+        ax.set_xlim(right=end + (end - start) * 0.3)
+    locator = mdates.AutoDateLocator(minticks=3, maxticks=8)
+    ax.xaxis.set_major_locator(locator)
+    ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
+    _money_axis(ax)  # lines are named at their ends: no legend
+    return _save(fig, Path(path))
+
+
+def histogram_chart(values, title: str, xlabel: str, path, marker: float | None = 0.0):
+    fig, ax = _figure(title, "splits", height=3.2)
+    ax.hist(np.asarray(values, dtype=float), bins=40, color=BLUE, edgecolor="white",
+            linewidth=1)
+    if marker is not None:
+        ax.axvline(marker, color=RED, linewidth=1.5)
+    ax.set_xlabel(xlabel)
+    return _save(fig, Path(path))

@@ -338,3 +338,88 @@ def test_futures_sharpe_uses_pnl_over_initial_capital():
     assert values["Return per month"] == pytest.approx(net / 10_000.0 / months)
     assert values["Annualized return"] == pytest.approx(net / 10_000.0 * 252 / 20)
     assert values["Trades per month"] == pytest.approx(20 / months)
+
+
+# ------------------------------------------------------------------ capital and session rules
+
+
+def test_margin_flag_off_trades_whatever_the_equity():
+    data = win_bars(opens={"10:05": 100_000.0, "11:05": 99_000.0})
+    signals = targets_at(data, {"10:00": 1, "11:00": 0})
+    blocked = run_backtest(data, signals, win_config(initial_capital=100.0))
+    assert blocked.trades.empty  # R$ 100 < R$ 155 margin
+    free = run_backtest(data, signals, win_config(initial_capital=100.0, enforce_margin=False))
+    assert len(free.trades) == 1
+    assert free.portfolio["equity"].iloc[-1] < 0  # -R$ 200 loss on R$ 100: negative equity
+    assert (free.portfolio["equity_low"] <= free.portfolio["equity"]).all()
+
+
+def test_daily_loss_limit_turns_a_triggering_reversal_into_an_exit():
+    # Long at 10:05 (100,000); the 10:30 reversal fills at 10:35 (99,000): -1,000 points =
+    # -R$ 200 realized at that open, so the short entry at the same open is refused, and so
+    # is the 11:00 entry.
+    data = win_bars(opens={"10:05": 100_000.0, "10:35": 99_000.0, "11:05": 99_000.0})
+    signals = targets_at(data, {"10:00": 1, "10:30": -1, "11:00": 1})
+    free = run_backtest(data, signals, win_config())
+    assert len(free.trades) == 3
+    limited = run_backtest(data, signals, win_config(daily_loss_limit=100.0))
+    assert len(limited.trades) == 1
+    assert limited.trades.iloc[0]["exit_time"] == free.trades.iloc[0]["exit_time"]
+    refused = limited.orders[limited.orders["status"] == "cancelled"]
+    assert refused["reason"].str.contains("daily loss limit").sum() == 2
+    # Post hoc: keep trades up to the trigger, drop those entered at or after its exit.
+    trig = free.trades.iloc[0]["exit_time"]
+    kept = free.trades[free.trades["entry_time"] < trig]
+    assert kept["net_pnl"].sum() == pytest.approx(limited.trades["net_pnl"].sum())
+
+
+def test_consecutive_losses_stop_new_entries_for_the_day():
+    opens = {"10:05": 100_000.0, "10:35": 99_900.0, "11:05": 100_000.0, "11:35": 99_900.0,
+             "12:05": 100_000.0, "12:35": 100_500.0}
+    data = win_bars(opens=opens)
+    signals = targets_at(data, {"10:00": 1, "10:30": 0, "11:00": 1, "11:30": 0, "12:00": 1,
+                                "12:30": 0})
+    free = run_backtest(data, signals, win_config())
+    assert len(free.trades) == 3
+    limited = run_backtest(data, signals, win_config(max_consecutive_losses=2))
+    assert len(limited.trades) == 2  # the third (winning) trade is never entered
+    next_day = win_bars(DAY2, opens={"10:05": 100_000.0, "10:35": 100_500.0})
+    both = pd.concat([data, next_day])
+    sig2 = pd.concat([signals, targets_at(next_day, {"10:00": 1, "10:30": 0}, DAY2)])
+    assert len(run_backtest(both, sig2, win_config(max_consecutive_losses=2)).trades) == 3
+
+
+def test_per_entry_stop_points_override_the_config():
+    data = win_bars(opens={"10:05": 100_000.0}, lows={"10:20": 99_850.0})
+    signals = targets_at(data, {"10:00": 1, "11:00": 0})
+    signals["stop_points"] = np.nan
+    signals.loc[pd.Timestamp(f"{DAY} 10:00", tz=TZ), "stop_points"] = 100.0
+    result = run_backtest(data, signals, win_config())
+    trade = result.trades.iloc[0]
+    assert trade["exit_reason"] == "stop_loss" and trade["stop_price"] == 99_900.0
+
+
+def test_taxes_in_cash_feed_the_margin_check():
+    # Jan: +1,000 points (R$ 200); Feb 2: -950 points; the January DARF is paid at the end of
+    # the last February session, which leaves too little cash for the March entry.
+    days = ["2026-01-05", "2026-02-02", "2026-02-27", "2026-03-02"]
+    moves = {"2026-01-05": 1_000.0, "2026-02-02": -950.0, "2026-03-02": 100.0}
+    frames, targets = [], []
+    for day in days:
+        if day in moves:
+            bars = win_bars(day, opens={"10:05": 100_000.0, "11:05": 100_000.0 + moves[day]})
+            targets.append(targets_at(bars, {"10:00": 1, "11:00": 0}, day))
+        else:
+            bars = win_bars(day)
+            targets.append(targets_at(bars, {}, day))
+        frames.append(bars)
+    data, signals = pd.concat(frames), pd.concat(targets)
+    untaxed = run_backtest(data, signals, win_config(initial_capital=160.0))
+    assert len(untaxed.trades) == 3
+    taxed = run_backtest(data, signals, win_config(initial_capital=160.0, taxes_in_cash=True))
+    assert len(taxed.trades) == 2
+    assert taxed.orders["reason"].str.contains("insufficient margin").any()
+    jan_net = untaxed.trades.iloc[0]["net_pnl"]
+    irrf = 0.01 * jan_net
+    darf = 0.2 * jan_net - irrf
+    assert taxed.portfolio["cum_taxes"].iloc[-1] == pytest.approx(irrf + darf)

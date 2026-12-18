@@ -43,6 +43,7 @@ import pandas as pd
 from nexus_trade.backtest import run_backtest
 from nexus_trade.data import PROJECT_ROOT, DataReport, check_coverage
 from nexus_trade.experiment import (
+    LATER_FIELD_DEFAULTS,
     Experiment,
     _rolls,
     add_contract_column,
@@ -243,6 +244,8 @@ def experiment_record(exp: Experiment) -> dict:
     record = {}
     for f in fields(exp):
         value = getattr(exp, f.name)
+        if f.name in LATER_FIELD_DEFAULTS and value == LATER_FIELD_DEFAULTS[f.name]:
+            continue
         if f.name == "instrument":
             value = value.name
         elif f.name == "params":
@@ -311,6 +314,16 @@ def feasibility(exp: Experiment, data: pd.DataFrame, params: dict) -> str:
     return ""
 
 
+def experiment_signals(exp: Experiment, full: pd.DataFrame):
+    """The strategy's signals on ``full`` plus any volatility-scaled exits of ``exp``."""
+    signals = run_strategy(exp.strategy, full, exp.params)
+    if exp.stop_range_k is not None:
+        from nexus_trade.regimes import range_levels
+        signals = range_levels(signals, full, exp.stop_range_k, exp.target_range_mult,
+                               tick=exp.instrument.tick_size)
+    return signals
+
+
 def _flat_params(params: dict) -> dict:
     return {f"p_{k}": v for k, v in params.items()}
 
@@ -363,7 +376,7 @@ def run_grid(experiments: Iterable[Experiment], data: dict[str, pd.DataFrame], s
                 rows.append(row)
                 continue
             try:
-                signals = run_strategy(exp.strategy, full, exp.params)
+                signals = experiment_signals(exp, full)
             except (ValueError, TypeError) as exc:
                 row.update(status="invalid", reason=str(exc))
                 rows.append(row)
@@ -583,3 +596,193 @@ def experiments_by_id(experiments: Iterable[Experiment], split: Split) -> dict[s
 
 def coverage_lines(data: pd.DataFrame, split: Split) -> list[str]:
     return check_coverage(data, split.start, split.end)
+
+
+# --------------------------------------------------------------------------- full-period store
+#
+# One run per configuration over the whole period, margin off (research accounting), with
+# per-session, per-trade and (5m) per-bar results stored as Parquet. Sessions are independent
+# in such runs (positions flat overnight, signals depend on prices only, no cash-dependent
+# sizing), so any sub-period, fold, session-level rule or portfolio is exact arithmetic on
+# these tables. Nothing here computes period metrics: the analysis reads what it is allowed to
+# (``until=``) and computes them itself.
+
+STORE_TRADE_COLUMNS = ["session", "direction", "entry_time", "exit_time", "quantity",
+                       "gross_pnl", "fees", "slippage_cost", "net_pnl", "exit_reason",
+                       "ambiguous_exit"]
+_WORKER_DATA: dict[str, pd.DataFrame] = {}
+
+
+def _init_worker(data: dict[str, pd.DataFrame]) -> None:
+    _WORKER_DATA.clear()
+    _WORKER_DATA.update(data)
+
+
+def _session_tables(result, keep_bars: bool):
+    p, t = result.portfolio, result.trades
+    session = p["session"]
+    start_equity = p.groupby(session)["equity"].transform("first")
+    filled = result.orders[result.orders["status"] == "filled"]
+    executions = filled.groupby(filled["fill_time"].map(
+        lambda x: x.date() if pd.notna(x) else None)).size() if len(filled) else pd.Series(
+        dtype=int)
+    g = t.groupby("session")
+    daily = pd.DataFrame({
+        "net": g["net_pnl"].sum(), "gross": g["gross_pnl"].sum(), "fees": g["fees"].sum(),
+        "slippage": g["slippage_cost"].sum(), "trades": g.size(),
+    }).reindex(pd.Index(session.unique(), name="session"), fill_value=0.0)
+    daily["executions"] = executions.reindex(daily.index, fill_value=0).astype(int)
+    daily["trades"] = daily["trades"].astype(int)
+    daily["min_rel"] = (p["equity_low"] - start_equity).groupby(session).min()
+    daily["bars_in_market"] = p["in_position"].groupby(session).sum().astype(int)
+    trades = t[STORE_TRADE_COLUMNS].copy()
+    bars = None
+    if keep_bars:
+        initial = result.config.initial_capital
+        bars = pd.DataFrame({
+            "quantity": p["quantity"].astype("int8"),
+            "cum": (p["equity"] - initial).astype("float32"),
+            "cum_low": (p["equity_low"] - initial).astype("float32"),
+        }, index=p.index)
+    return daily.reset_index(), trades, bars
+
+
+def _store_task(exp: Experiment, split: Split, keep_bars: bool, data=None) -> tuple:
+    """Run one configuration (in a worker or in-process); never raises."""
+    data = data if data is not None else _WORKER_DATA
+    rid = run_id(exp, split)
+    row = {"run_id": rid, "strategy": exp.strategy, "slug": None, "timeframe": exp.timeframe,
+           "status": "", "reason": "", "seconds": 0.0, "record": None}
+    started = _time.perf_counter()
+    payload = None
+    try:
+        params = resolved_params(exp.strategy, exp.params)
+        row.update(_flat_params(params), slug=exp.slug,
+                   record=json.dumps(experiment_record(exp), default=str))
+        full = data[exp.timeframe]
+        in_split = (full["session"] >= split.start) & (full["session"] <= split.end)
+        window = full[in_split]
+        reason = feasibility(exp, window, params)
+        if reason:
+            row.update(status="skipped", reason=reason)
+        else:
+            try:
+                signals = experiment_signals(exp, full)
+            except (ValueError, TypeError) as exc:
+                row.update(status="invalid", reason=str(exc))
+            else:
+                result = run_backtest(window, signals.loc[window.index], exp.backtest_config())
+                row["status"] = "ok" if len(result.trades) else "ok_no_trades"
+                payload = _session_tables(result, keep_bars)
+    except Exception as exc:  # recorded and reported, never silently dropped
+        row.update(status="failed", reason=f"{type(exc).__name__}: {exc}")
+    row["seconds"] = round(_time.perf_counter() - started, 3)
+    return row, payload
+
+
+def store_dir(study: str, out_dir: str | Path = DEFAULT_EXPERIMENT_DIR) -> Path:
+    return Path(out_dir) / safe_name(study) / "store"
+
+
+def run_store(experiments: Iterable[Experiment], data: dict[str, pd.DataFrame], split: Split,
+              study: str, workers: int = 1, keep_bars: Callable[[Experiment], bool] | None = None,
+              out_dir: str | Path = DEFAULT_EXPERIMENT_DIR, progress: bool = True,
+              raise_errors: bool = False) -> pd.DataFrame:
+    """Run every configuration once over ``split`` and store its tables (see above).
+
+    Experiments run as given: pass them through ``research_accounting`` for margin-off runs.
+    ``keep_bars(exp)`` selects runs whose per-bar position and equity are stored (portfolio
+    aggregation). Already stored run ids are skipped (resumable). Returns the index.
+    """
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    folder = store_dir(study, out_dir)
+    (folder / "runs").mkdir(parents=True, exist_ok=True)
+    index_path = folder / "index.parquet"
+    index = pd.read_parquet(index_path) if index_path.exists() else pd.DataFrame()
+    done = set(index["run_id"]) if len(index) else set()
+    tasks, seen = [], set()
+    for exp in experiments:
+        exp = exp.with_(start=str(split.start), end=str(split.end))
+        rid = run_id(exp, split)
+        if rid in done or rid in seen:
+            continue
+        seen.add(rid)
+        tasks.append((exp, bool(keep_bars(exp)) if keep_bars else False))
+    tasks.sort(key=lambda t: (t[0].timeframe != "1m",))  # 1m first: longest runs first
+    rows = []
+
+    def save(row, payload):
+        if payload is not None:
+            daily, trades, bars = payload
+            run_folder = folder / "runs" / row["run_id"]
+            run_folder.mkdir(exist_ok=True)
+            daily.to_parquet(run_folder / "daily.parquet", index=False)
+            trades.to_parquet(run_folder / "trades.parquet", index=False)
+            if bars is not None:
+                bars.to_parquet(run_folder / "bars.parquet")
+        row["split"], row["split_start"], row["split_end"] = split.name, split.start, split.end
+        rows.append(row)
+        if raise_errors and row["status"] == "failed":
+            raise RuntimeError(f"{row['slug']} {row['timeframe']}: {row['reason']}")
+
+    bar = None
+    if progress:
+        from tqdm.auto import tqdm
+        bar = tqdm(total=len(tasks), desc=f"{study} / {split.name}", unit="run")
+    if workers <= 1:
+        for exp, kb in tasks:
+            save(*_store_task(exp, split, kb, data))
+            if bar is not None:
+                bar.update()
+    else:
+        with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker,
+                                 initargs=(data,)) as pool:
+            futures = [pool.submit(_store_task, exp, split, kb) for exp, kb in tasks]
+            for future in as_completed(futures):
+                save(*future.result())
+                if bar is not None:
+                    bar.update()
+    if bar is not None:
+        bar.close()
+    new = pd.DataFrame(rows)
+    index = pd.concat([index, new], ignore_index=True) if len(index) else new
+    if len(index):
+        index.to_parquet(index_path, index=False)
+    counts = new["status"].value_counts().to_dict() if len(new) else {}
+    print(f"{study} / {split}: {len(new)} new runs {counts}, {len(index)} stored")
+    for r in new[new["status"] == "failed"].itertuples() if len(new) else []:
+        print(f"  FAILED {r.slug} {r.timeframe}: {r.reason}")
+    return index
+
+
+def research_accounting(exp: Experiment) -> Experiment:
+    """The research version of an experiment: margin off (see the store note above)."""
+    return exp.with_(enforce_margin=False)
+
+
+def load_store(study: str, what: str, run_ids: Iterable[str], until=None,
+               out_dir: str | Path = DEFAULT_EXPERIMENT_DIR) -> pd.DataFrame:
+    """Stored ``daily`` / ``trades`` / ``bars`` tables of ``run_ids``, long format with a
+    ``run_id`` column. ``until`` (a date, or None for everything) is required on purpose:
+    analysis before a freeze must not read later sessions."""
+    folder = store_dir(study, out_dir) / "runs"
+    frames = []
+    for rid in run_ids:
+        path = folder / rid / f"{what}.parquet"
+        if not path.exists():
+            continue
+        frame = pd.read_parquet(path)
+        if until is not None:
+            if what == "bars":
+                frame = frame[frame.index.date <= until]
+            else:
+                frame = frame[frame["session"] <= until]
+        frames.append(frame.assign(run_id=rid))
+    if not frames:
+        return pd.DataFrame()
+    return pd.concat(frames, ignore_index=what != "bars")
+
+
+def load_index(study: str, out_dir: str | Path = DEFAULT_EXPERIMENT_DIR) -> pd.DataFrame:
+    return pd.read_parquet(store_dir(study, out_dir) / "index.parquet")
