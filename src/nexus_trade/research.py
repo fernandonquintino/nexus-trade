@@ -488,6 +488,8 @@ def heatmap_table(results: pd.DataFrame, value: str = "net_pnl",
 
 # Grid axes per strategy for the neighbour score (the two main tuning parameters).
 SELECTION_AXES = {
+    "oil_divergence": ("p_min_gap_pct", "p_stop_pct", "p_payoff"),
+    "fair_value_gap": ("p_min_gap", "p_stop_pct", "p_payoff"),
     "moving_average_crossover": ("p_short_window", "p_long_window"),
     "ema_crossover": ("p_short_window", "p_long_window"),
     "donchian_breakout": ("p_window", "p_breakout_buffer"),

@@ -122,7 +122,8 @@ def plot_costs(result: BacktestResult) -> go.Figure:
 # --------------------------------------------------------------------------- prices
 
 # Indicator columns that are not on the price scale (never drawn on the price axis).
-NON_PRICE_COLUMNS = {"signal", "target", "rsi", "gap_points"}
+NON_PRICE_COLUMNS = {"signal", "target", "rsi", "gap_points", "oil_change_pct", "index_change_pct",
+                     "oil_gap_pct", "fair_gap_sd", "stop_points", "target_points"}
 
 
 def price_overlays(indicators: pd.DataFrame) -> list[str]:

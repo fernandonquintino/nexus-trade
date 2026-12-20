@@ -1,0 +1,125 @@
+{
+ "note": "Chosen on development 2022-2024 only, before any holdout run of these families; min 100 trades; best median Sharpe over itself and its grid neighbours",
+ "tested": 8172,
+ "families": {
+  "Oil divergence (your idea)": {
+   "index": [
+    1,
+    0,
+    1,
+    1,
+    0
+   ],
+   "definition": "24h vs previous close",
+   "time": 930,
+   "level": 1.5,
+   "stop_pct": 0.3,
+   "payoff": 0.5,
+   "trades": 269,
+   "net": 1887.5,
+   "sharpe": 1.421
+  },
+  "Brent, beta-adjusted": {
+   "index": [
+    1,
+    1,
+    2,
+    3,
+    3
+   ],
+   "definition": "since open",
+   "time": 959,
+   "level": 1.5,
+   "stop_pct": 0.75,
+   "payoff": 1.5,
+   "trades": 103,
+   "net": 2231.5,
+   "sharpe": 0.721
+  },
+  "S&P 500": {
+   "index": [
+    1,
+    1,
+    2,
+    1,
+    5
+   ],
+   "definition": "since open",
+   "time": 959,
+   "level": 1.5,
+   "stop_pct": 0.3,
+   "payoff": 3.0,
+   "trades": 103,
+   "net": 2499.5,
+   "sharpe": 1.134
+  },
+  "Dollar": {
+   "index": [
+    0,
+    1,
+    1,
+    4,
+    2
+   ],
+   "definition": "since previous close",
+   "time": 959,
+   "level": 1.0,
+   "stop_pct": 1.0,
+   "payoff": 1.0,
+   "trades": 201,
+   "net": 9238.5,
+   "sharpe": 2.086
+  },
+  "S&P + dollar": {
+   "index": [
+    1,
+    0,
+    2,
+    3,
+    2
+   ],
+   "definition": "since open",
+   "time": 930,
+   "level": 1.5,
+   "stop_pct": 0.75,
+   "payoff": 1.0,
+   "trades": 101,
+   "net": 3207.5,
+   "sharpe": 1.218
+  },
+  "S&P + dollar + Brent": {
+   "index": [
+    0,
+    0,
+    1,
+    3,
+    3
+   ],
+   "definition": "since previous close",
+   "time": 930,
+   "level": 1.0,
+   "stop_pct": 0.75,
+   "payoff": 1.5,
+   "trades": 195,
+   "net": 4817.5,
+   "sharpe": 1.098
+  },
+  "Heavy stocks": {
+   "index": [
+    1,
+    0,
+    2,
+    0,
+    1
+   ],
+   "definition": "since open",
+   "time": 1015,
+   "level": 1.5,
+   "stop_pct": 0.15,
+   "payoff": 0.75,
+   "trades": 108,
+   "net": 617.0,
+   "sharpe": 1.137
+  }
+ }
+}

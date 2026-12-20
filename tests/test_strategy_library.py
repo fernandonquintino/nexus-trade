@@ -328,7 +328,7 @@ def test_gap_skips_uncomparable_sessions(problem):
 
 @pytest.mark.parametrize("name", sorted(SPECS))
 def test_every_strategy_is_causal_and_follows_the_contract(name):
-    data = two_sessions(seed=5)
+    data = two_sessions(seed=5).assign(oil_change=0.03, fair_gap=2.0)  # read by one strategy each
     out = run_strategy(name, data, {})
     assert out.index.equals(data.index)
     assert check_no_lookahead(name, data, {}, n_checks=30) > 0
@@ -339,7 +339,7 @@ def test_every_strategy_is_causal_and_follows_the_contract(name):
 
 @pytest.mark.parametrize("name", sorted(SPECS))
 def test_every_strategy_runs_in_the_engine(name):
-    data = two_sessions(seed=9)
+    data = two_sessions(seed=9).assign(oil_change=0.03, fair_gap=2.0)  # read by one strategy each
     out = run_strategy(name, data, {})
     execution = SPECS[name].execution
     result = run_backtest(data, out, win_config(**execution))

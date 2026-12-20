@@ -1,0 +1,60 @@
+{
+ "frozen_at": "2026-12-19T20:47:00",
+ "rule": {
+  "metric": "sharpe",
+  "min_trades": 100,
+  "min_profitable_months": 0.0,
+  "top": 1
+ },
+ "trials_on_development": 80,
+ "note": "Grid on development 2022-2024 only; decision at 09:59:00. The holdout had been seen once with the 10:00:00 version (selection_1000.json).",
+ "selected": [
+  {
+   "run_id": "85b0d093b6b3",
+   "development_score": 0.22610425641726822,
+   "experiment": {
+    "symbol": "WIN$N",
+    "start": "2022-01-01",
+    "end": "2024-12-31",
+    "instrument": "WIN (mini Ibovespa future)",
+    "source": "mt5",
+    "data_file": null,
+    "timeframe": "1m",
+    "warmup_days": 4,
+    "server_tz": "America/Sao_Paulo",
+    "strategy": "oil_divergence",
+    "params": {
+     "min_gap_pct": 2.5,
+     "stop_pct": 0.5,
+     "payoff": 1.0,
+     "against_oil": false,
+     "from_previous_close": false,
+     "decision_time": 959
+    },
+    "initial_capital": 10000.0,
+    "capital_allocation": 1.0,
+    "contracts": 1,
+    "lot_size": null,
+    "fixed_per_order": 0.0,
+    "proportional_bps": 0.0,
+    "slippage_bps": 0.0,
+    "brokerage_per_side": 0.0,
+    "exchange_fee_per_side": 0.25,
+    "slippage_ticks_per_side": 0.5,
+    "forced_close_fee_per_unit": 0.0,
+    "broker_close_time": null,
+    "entry_cutoff": "17:30",
+    "flatten_time": "18:00",
+    "entry_cutoff_before_close": 55,
+    "flatten_before_close": 25,
+    "stop_loss_points": null,
+    "take_profit_points": null,
+    "max_holding_minutes": null,
+    "max_entries_per_session": 1,
+    "enforce_margin": false,
+    "tax_rate": 0.2,
+    "withholding_rate": 0.01
+   }
+  }
+ ]
+}
