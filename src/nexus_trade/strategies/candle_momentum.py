@@ -15,7 +15,7 @@ from nexus_trade.strategies.registry import register
 
 BASELINE_RISK_POINTS = 400.0  # WIN index points (stop and target), from the user's rule
 AVERAGES = ("sma", "ema", "wma")
-FAST_CHECKS = ("all", "last")
+FAST_CHECKS = ("last", "all")
 
 
 def _minutes(hhmm: int) -> int:
@@ -42,16 +42,17 @@ def moving_average(close: pd.Series, window: int, kind: str, segments) -> pd.Ser
         Candle momentum (trend following). Three averages of the close, of type `average`
         (simple, exponential or linearly weighted): fast (`fast_window`, 9 bars), mid
         (`mid_window`, 50) and slow (`slow_window`, 200). Buy when, at a bar's close, the last
-        `n_candles` bars (3) of the session are positive (close above open), close above
-        their own fast average (all of them, or with `fast_check="last"` only the latest; with
-        `whole_candle` the low must be above it instead of the close), and the mid average is
-        above the slow one. Sell on the mirror image (negative candles below the fast average,
-        mid below slow); `both_sides=False` buys only. The order fills at the next bar's open,
-        which must be inside the entry window [`window_start`, `window_end`], both included
-        (10:00 to 11:00: the last signal bar is 10:55-11:00). Only while flat, at most one
-        entry per session. Exits: 400-point stop, 400-point target, otherwise the session
-        close. The averages run across sessions (bars before the backtest warm them up); with
-        `reset_on_roll` they restart when a continuous futures series changes contract.
+        `n_candles` bars (3) of the session are positive (close above open), the latest closes
+        above the fast average (with `fast_check="all"` every one of them must close above its
+        own; with `whole_candle` the low must be above it instead of the close), and the mid
+        average is above the slow one. Sell on the mirror image (negative candles, the latest
+        below the fast average, mid below slow); `both_sides=False` buys only. The order fills
+        at the next bar's open, which must be inside the entry window [`window_start`,
+        `window_end`], both included (10:00 to 11:00: the last signal bar is 10:55-11:00).
+        Only while flat, at most one entry per session. Exits: 400-point stop, 400-point
+        target, otherwise the session close. The averages run across sessions (bars before the
+        backtest warm them up); with `reset_on_roll` they restart when a continuous futures
+        series changes contract.
     """,
     abbreviations={"n_candles": "n", "fast_window": "fw", "mid_window": "mw",
                    "slow_window": "sw", "window_start": "ws", "window_end": "we",
@@ -64,7 +65,7 @@ def moving_average(close: pd.Series, window: int, kind: str, segments) -> pd.Ser
 def candle_momentum(
     data: pd.DataFrame, n_candles: int = 3, fast_window: int = 9, mid_window: int = 50,
     slow_window: int = 200, window_start: int = 1000, window_end: int = 1100,
-    average: str = "sma", fast_check: str = "all", whole_candle: bool = False,
+    average: str = "sma", fast_check: str = "last", whole_candle: bool = False,
     both_sides: bool = True, reset_on_roll: bool = False,
 ) -> pd.DataFrame:
     """+1 / -1 on the bar before an entry inside the window."""

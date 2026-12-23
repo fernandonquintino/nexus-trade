@@ -47,7 +47,7 @@ nexus_trade/
 │   │   ├── opening_gap.py    # opening gap reversal
 │   │   ├── oil_divergence.py # Brent vs WIN before 09:59
 │   │   ├── fair_value_gap.py # WIN vs the move implied by the dollar
-│   │   └── candle_momentum.py # 3 candles beyond the 9 average, in the 50/200 trend
+│   │   └── candle_momentum.py # 3 positive candles, the latest beyond the 9 average, 50/200 trend
 │   ├── backtest.py           # bar-by-bar execution engine (costs, sizing, session rules)
 │   ├── metrics.py            # performance summary, daily performance, drawdown
 │   ├── taxes.py              # day-trade income tax (TaxAccount: 20%, carryforward, IRRF, DARF)
@@ -300,7 +300,7 @@ Seven deterministic strategies, all day trade (flat at the session close), all r
 | Opening gap reversal (`opening_gap_reversal`) | gap ≥ 300 points | fade the gap after the first bar | 150-point stop / 150-point target |
 | Oil divergence (`oil_divergence`) | delta = Brent 24h change − WIN change today, beyond ±1.5 points at 09:59 | delta above +1.5: buy, below −1.5: sell (`against_oil` reverses it) | stop 0.15% of the index / target 1.5 x the stop / session close |
 | Fair-value gap (`fair_value_gap`) | at 09:59, WIN's move since the previous close vs the move implied by the dollar, beyond 1 standard error | WIN below the implied value: buy; above: sell | stop 1% of the index / target equal to the stop / session close |
-| Candle momentum (`candle_momentum`) | last 3 five-minute candles positive and closing above the 9 average, 50 average above the 200 (SMA, EMA or WMA), entry from 10:00 to 11:00 inclusive | buy; the mirror image sells (`both_sides=False` buys only) | 400-point stop / 400-point target / session close |
+| Candle momentum (`candle_momentum`) | last 3 five-minute candles positive, the latest closing above the 9 average, 50 average above the 200 (SMA, EMA or WMA), entry from 10:00 to 11:00 inclusive | buy; the mirror image sells (`both_sides=False` buys only) | 400-point stop / 400-point target / session close |
 
 Each strategy's module docstring and registered `description` (copied into its reports) give the exact rules. The main decisions:
 

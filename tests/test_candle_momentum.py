@@ -55,13 +55,15 @@ def test_one_negative_candle_blocks_the_next_n_bars():
     assert buys(bars(closes, opens, day), n_candles=1).index[0] == at("09:55")
 
 
-def test_a_close_below_the_fast_average_blocks():
+def test_only_the_latest_close_must_be_above_the_fast_average():
     closes, opens, day = rising()
     closes[k("09:55")] = closes[k("09:50")] - 30  # a positive candle closing below the average
     opens[k("09:55")] = closes[k("09:55")] - 5
-    out = buys(bars(closes, opens, day))
-    assert at("09:55") not in out.index and at("10:05") not in out.index
-    assert at("10:10") in out.index
+    data = bars(closes, opens, day)
+    out = buys(data)
+    assert at("09:55") not in out.index and at("10:00") in out.index
+    every = buys(data, fast_check="all")  # 09:55 is still one of the last three at 10:05
+    assert at("10:05") not in every.index and at("10:10") in every.index
 
 
 def test_whole_candle_also_needs_the_low_above_the_fast_average():
@@ -71,8 +73,9 @@ def test_whole_candle_also_needs_the_low_above_the_fast_average():
     data = bars(closes, opens, day, lows=lows)
     assert at("10:00") in buys(data).index
     out = buys(data, whole_candle=True)
-    assert at("10:00") not in out.index and at("10:10") not in out.index
-    assert at("10:15") in out.index
+    assert at("10:00") not in out.index and at("10:05") in out.index
+    every = buys(data, whole_candle=True, fast_check="all")
+    assert at("10:10") not in every.index and at("10:15") in every.index
 
 
 def test_the_candles_must_belong_to_the_same_session():
@@ -158,7 +161,7 @@ def test_invalid_parameters(bad):
 
 def test_slug_and_baseline_exits():
     assert strategy_slug(NAME, {}) == (
-        "candles_n_3_fw_9_mw_50_sw_200_ws_1000_we_1100_avg_sma_fc_all_bs")
+        "candles_n_3_fw_9_mw_50_sw_200_ws_1000_we_1100_avg_sma_fc_last_bs")
     execution = SPECS[NAME].execution
     assert execution["stop_loss_points"] == execution["take_profit_points"] == 400.0
     assert execution["max_entries_per_session"] == 1
@@ -170,16 +173,6 @@ def test_sells_by_default_on_the_mirror_image_and_buy_only_turns_it_off():
     target = run_strategy(NAME, data, SMALL)["target"]
     assert (target == -1).sum() == 13 and not (target == 1).any()
     assert run_strategy(NAME, data, {**SMALL, "both_sides": False})["target"].isna().all()
-
-
-def test_fast_check_last_only_looks_at_the_latest_candle():
-    closes, opens, day = rising()
-    closes[k("09:55")] = closes[k("09:50")] - 30  # positive candle closing below the average
-    opens[k("09:55")] = closes[k("09:55")] - 5
-    data = bars(closes, opens, day)
-    assert at("10:05") not in buys(data).index  # all three: 09:55 is still in the last three
-    out = buys(data, fast_check="last")
-    assert at("09:55") not in out.index and at("10:00") in out.index
 
 
 @pytest.mark.parametrize("average", ["ema", "wma"])
