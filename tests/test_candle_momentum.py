@@ -41,10 +41,10 @@ def buys(data: pd.DataFrame, **params) -> pd.Series:
 def test_signals_only_on_bars_whose_next_bar_opens_inside_the_window():
     out = buys(bars(*rising()))
     assert out.index[0] == at("09:55")  # fills at the 10:00 open
-    assert out.index[-1] == at("10:50")  # fills at 10:55; 10:55 would fill at 11:00 (excluded)
-    assert len(out) == 12
+    assert out.index[-1] == at("10:55")  # fills at the 11:00 open: the window end is included
+    assert len(out) == 13
     shifted = buys(bars(*rising()), window_start=1030, window_end=1045)
-    assert list(shifted.index) == [at("10:25"), at("10:30"), at("10:35")]
+    assert list(shifted.index) == [at("10:25"), at("10:30"), at("10:35"), at("10:40")]
 
 
 def test_one_negative_candle_blocks_the_next_n_bars():
@@ -96,7 +96,7 @@ def test_no_buy_in_a_downtrend_and_the_mirror_sells_with_both_sides():
     sells = target[target == -1]
     assert sells.empty  # day 1 trend not defined yet (60 bars), day 2 is rising
     mirror = run_strategy(NAME, first, {**SMALL, "both_sides": True})["target"]
-    assert (mirror == -1).sum() == 12 and mirror[mirror == -1].index[0] == at("09:55")
+    assert (mirror == -1).sum() == 13 and mirror[mirror == -1].index[0] == at("09:55")
     assert not (mirror == 1).any()
 
 
@@ -131,8 +131,8 @@ def test_reset_on_roll_restarts_the_averages():
     closes, opens, _ = rising(price=first["close"].iloc[-1] + 10)
     data = pd.concat([first, bars(closes, opens, DAY2).assign(contract=1)])
     day2 = data.index >= at("09:00", DAY2)
-    reset = run_strategy(NAME, data, {"slow_window": 150, "reset_on_roll": True})["sma_slow"]
-    carried = run_strategy(NAME, data, {"slow_window": 150})["sma_slow"]
+    reset = run_strategy(NAME, data, {"slow_window": 150, "reset_on_roll": True})["ma_slow"]
+    carried = run_strategy(NAME, data, {"slow_window": 150})["ma_slow"]
     assert reset[day2].isna().all()  # 113 bars of the new contract: not enough for 150
     assert carried[day2].notna().sum() == 113 - 36  # the 150th bar overall is the 37th of day 2
 
@@ -149,14 +149,59 @@ def test_causal_on_random_data():
 
 @pytest.mark.parametrize("bad", [{"n_candles": 0}, {"mid_window": 200, "slow_window": 50},
                                  {"window_start": 1100, "window_end": 1000},
-                                 {"window_start": 1075}, {"fast_window": 2.5}])
+                                 {"window_start": 1075}, {"fast_window": 2.5},
+                                 {"average": "hull"}, {"fast_check": "first"}])
 def test_invalid_parameters(bad):
     with pytest.raises((ValueError, TypeError)):
         run_strategy(NAME, bars(*rising()), bad)
 
 
 def test_slug_and_baseline_exits():
-    assert strategy_slug(NAME, {}) == "candles_n_3_fw_9_mw_50_sw_200_ws_1000_we_1100"
+    assert strategy_slug(NAME, {}) == (
+        "candles_n_3_fw_9_mw_50_sw_200_ws_1000_we_1100_avg_sma_fc_all_bs")
     execution = SPECS[NAME].execution
     assert execution["stop_loss_points"] == execution["take_profit_points"] == 400.0
     assert execution["max_entries_per_session"] == 1
+
+
+def test_sells_by_default_on_the_mirror_image_and_buy_only_turns_it_off():
+    falling = 120_000.0 - 10.0 * np.arange(N)
+    data = bars(falling, falling + 5)  # negative candles, closes below the averages
+    target = run_strategy(NAME, data, SMALL)["target"]
+    assert (target == -1).sum() == 13 and not (target == 1).any()
+    assert run_strategy(NAME, data, {**SMALL, "both_sides": False})["target"].isna().all()
+
+
+def test_fast_check_last_only_looks_at_the_latest_candle():
+    closes, opens, day = rising()
+    closes[k("09:55")] = closes[k("09:50")] - 30  # positive candle closing below the average
+    opens[k("09:55")] = closes[k("09:55")] - 5
+    data = bars(closes, opens, day)
+    assert at("10:05") not in buys(data).index  # all three: 09:55 is still in the last three
+    out = buys(data, fast_check="last")
+    assert at("09:55") not in out.index and at("10:00") in out.index
+
+
+@pytest.mark.parametrize("average", ["ema", "wma"])
+def test_other_averages_match_their_definitions(average):
+    rng = np.random.default_rng(1)
+    closes = 100_000 + np.cumsum(rng.normal(0, 30, N)).round(-1)
+    data = bars(closes, np.r_[closes[0], closes[:-1]])
+    out = run_strategy(NAME, data, {**SMALL, "fast_window": 4, "average": average})["ma_fast"]
+    c = data["close"]
+    if average == "ema":
+        expected = c.ewm(span=4, adjust=False, min_periods=4).mean()
+    else:
+        expected = c.rolling(4).apply(lambda x: (x * np.arange(1, 5)).sum() / 10, raw=True)
+    pd.testing.assert_series_equal(out, expected, check_names=False)
+    assert out.iloc[:3].isna().all()
+
+
+def test_weighted_average_restarts_in_each_segment():
+    from nexus_trade.strategies.common import weighted_mean
+
+    series = pd.Series(np.arange(10, dtype=float))
+    out = weighted_mean(series, 3, np.array([0] * 5 + [1] * 5))
+    assert out.isna().tolist() == [True, True, False, False, False, True, True, False, False,
+                                   False]
+    assert out.iloc[2] == pytest.approx((0 * 1 + 1 * 2 + 2 * 3) / 6)
