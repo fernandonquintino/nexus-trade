@@ -497,6 +497,8 @@ SELECTION_AXES = {
     "rsi_reversion": ("p_window", "p_lower"),
     "opening_range_breakout": ("p_range_minutes", "p_breakout_buffer"),
     "opening_gap_reversal": ("p_min_gap",),
+    "candle_momentum": ("p_n_candles", "p_fast_window", "p_mid_window", "p_slow_window",
+                        "p_window_start"),
 }
 
 

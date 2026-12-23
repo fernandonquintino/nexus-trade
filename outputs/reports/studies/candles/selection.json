@@ -1,0 +1,63 @@
+{
+ "frozen_at": "2026-12-23T01:15:02",
+ "rule": {
+  "metric": "sharpe",
+  "min_trades": 100,
+  "min_profitable_months": 0.0,
+  "top": 1
+ },
+ "trials_on_development": 288,
+ "note": "Grid of 288 on development 2022-2024 only (stop and target fixed at 400 points); run_id is the stored full-period run, read only up to 2024-12-31 before this file was written. Deflated Sharpe 0.07 (raw 288 trials, effective 12).",
+ "selected": [
+  {
+   "run_id": "ccfc2b25f128",
+   "development_score": 0.628500165285632,
+   "experiment": {
+    "symbol": "WIN$N",
+    "start": "2022-01-01",
+    "end": "2024-12-31",
+    "instrument": "WIN (mini Ibovespa future)",
+    "source": "mt5",
+    "data_file": null,
+    "timeframe": "5m",
+    "warmup_days": 4,
+    "server_tz": "America/Sao_Paulo",
+    "strategy": "candle_momentum",
+    "params": {
+     "n_candles": 3,
+     "fast_window": 13,
+     "mid_window": 20,
+     "slow_window": 100,
+     "window_start": 1030,
+     "window_end": 1130,
+     "whole_candle": true,
+     "both_sides": false,
+     "reset_on_roll": true
+    },
+    "initial_capital": 10000.0,
+    "capital_allocation": 1.0,
+    "contracts": 1,
+    "lot_size": null,
+    "fixed_per_order": 0.0,
+    "proportional_bps": 0.0,
+    "slippage_bps": 0.0,
+    "brokerage_per_side": 0.0,
+    "exchange_fee_per_side": 0.25,
+    "slippage_ticks_per_side": 0.5,
+    "forced_close_fee_per_unit": 0.0,
+    "broker_close_time": null,
+    "entry_cutoff": "17:30",
+    "flatten_time": "18:00",
+    "entry_cutoff_before_close": 55,
+    "flatten_before_close": 25,
+    "stop_loss_points": 400.0,
+    "take_profit_points": 400.0,
+    "max_holding_minutes": null,
+    "max_entries_per_session": 1,
+    "enforce_margin": false,
+    "tax_rate": 0.2,
+    "withholding_rate": 0.01
+   }
+  }
+ ]
+}
