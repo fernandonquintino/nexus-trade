@@ -81,6 +81,19 @@ def rolling(series: pd.Series, window: int, how: str, segments: np.ndarray | Non
     return values
 
 
+def weighted_mean(series: pd.Series, window: int, segments: np.ndarray | None) -> pd.Series:
+    """Linearly weighted moving average (WMA): weight ``window`` on the latest bar down to 1 on
+    the oldest, divided by window * (window + 1) / 2; blanked where the window would reach
+    into an earlier segment. Needs no missing values inside the window."""
+    weights = np.arange(window, 0, -1, dtype=float)
+    values = np.convolve(series.to_numpy(dtype=float), weights, "full")[:len(series)]
+    out = pd.Series(values / weights.sum(), index=series.index)
+    out.iloc[:window - 1] = np.nan
+    if segments is not None:
+        out = out.where(position_in_segment(series.index, segments) >= window - 1)
+    return out
+
+
 def ewm_mean(series: pd.Series, span: int, segments: np.ndarray | None) -> pd.Series:
     """EMA (``adjust=False``, first value after ``span`` bars) restarting in each segment."""
     def ema(x: pd.Series) -> pd.Series:

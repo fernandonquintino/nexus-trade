@@ -46,7 +46,8 @@ nexus_trade/
 │   │   ├── opening_range.py  # opening range breakout
 │   │   ├── opening_gap.py    # opening gap reversal
 │   │   ├── oil_divergence.py # Brent vs WIN before 09:59
-│   │   └── fair_value_gap.py # WIN vs the move implied by the dollar
+│   │   ├── fair_value_gap.py # WIN vs the move implied by the dollar
+│   │   └── candle_momentum.py # 3 positive candles, the latest beyond the 9 average, 50/200 trend
 │   ├── backtest.py           # bar-by-bar execution engine (costs, sizing, session rules)
 │   ├── metrics.py            # performance summary, daily performance, drawdown
 │   ├── taxes.py              # day-trade income tax (TaxAccount: 20%, carryforward, IRRF, DARF)
@@ -299,6 +300,7 @@ Seven deterministic strategies, all day trade (flat at the session close), all r
 | Opening gap reversal (`opening_gap_reversal`) | gap ≥ 300 points | fade the gap after the first bar | 150-point stop / 150-point target |
 | Oil divergence (`oil_divergence`) | delta = Brent 24h change − WIN change today, beyond ±1.5 points at 09:59 | delta above +1.5: buy, below −1.5: sell (`against_oil` reverses it) | stop 0.15% of the index / target 1.5 x the stop / session close |
 | Fair-value gap (`fair_value_gap`) | at 09:59, WIN's move since the previous close vs the move implied by the dollar, beyond 1 standard error | WIN below the implied value: buy; above: sell | stop 1% of the index / target equal to the stop / session close |
+| Candle momentum (`candle_momentum`) | last 3 five-minute candles positive, the latest closing above the 9 average, 50 average above the 200 (SMA, EMA or WMA), entry from 10:00 to 11:00 inclusive | buy; the mirror image sells (`both_sides=False` buys only) | 400-point stop / 400-point target / session close |
 
 Each strategy's module docstring and registered `description` (copied into its reports) give the exact rules. The main decisions:
 
@@ -309,6 +311,7 @@ Each strategy's module docstring and registered `description` (copied into its r
 - **Opening gap:** gap = first bar open − previous session's last traded close (not the settlement price). Decided at the first bar's close and filled at the next bar's open, never at the opening price itself. Skipped, with the reason in `gap_status`, when the previous session's data is incomplete, the session starts late, sessions are more than 4 days apart, or a contract roll lies in between (or roll data is missing).
 - **Oil divergence:** needs the `oil_change` column from `nexus_trade.oil.add_oil_change`. Clear's terminal has no oil instrument, so Brent comes from HistData's free 1-minute BCO/USD files (put the zips in `data/historical/brent/histdata/`, git-ignored; their clock is London time minus 5 hours, not the documented EST). Some 24h moves are contract rolls. No demonstrable edge in the backtest (`07_oil_divergence.ipynb`, [summary](outputs/reports/studies/oil/summary.md)).
 - **Fair-value gap:** needs the `fair_gap` column from `nexus_trade.fair_value.add_fair_gap` (drivers such as `WDO$N` from the terminal, plus their roll sessions). Positive in every year 2022-2026, but much weaker in the holdout and not proven ([comparison](outputs/reports/studies/oil/comparison.md)).
+- **Candle momentum:** at most one entry per session, while flat. The averages run across sessions and, in the study, restart at each contract roll. Positive in the 2025-2026 holdout but with intervals that include zero; the winner of a 1,296-combination grid lost money there, and no average type was reliably better (`08_candle_momentum.ipynb`, [summary](outputs/reports/studies/candles/summary.md)).
 - **Mean reversion exits** use `exit_long` / `exit_short` columns: they only close a position of that direction and never reverse it.
 - Deferred variants (not implemented): Donchian fresh-breakout-only, Bollinger re-entry inside the band, gap full-fill target, 15-minute ORB bars.
 
