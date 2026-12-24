@@ -164,11 +164,18 @@ def test_sessions_after_a_stop_do_not_count(study, full):
 
 def test_page_before_and_after_the_first_session(study, full):
     plan, folder = study
-    assert "No sessions recorded yet" in paper.write_page(plan, folder).read_text("utf-8")
+    before = paper.plan_hash(plan)
+    text = paper.write_page(plan, folder).read_text("utf-8")
+    chart = folder / "figures" / "gains_losses.png"
+    assert "No sessions recorded yet" in text
+    assert "gains_losses" not in text and not chart.exists()
     paper.record(plan, full, folder, prices_dir=None)
     text = paper.write_page(plan, folder).read_text("utf-8")
     assert f"{len(NEW)} sessions recorded" in text and "Latest trades" in text
     assert (folder / "figures" / "progress.png").exists()
+    assert "Gains and losses per month" in text and chart.exists()
+    assert "per quarter" in paper.write_page(plan, folder, "quarter").read_text("utf-8")
+    assert paper.plan_hash(paper.load_plan(folder)) == before
 
 
 def test_a_closed_terminal_is_never_started(study, full, monkeypatch, capsys):

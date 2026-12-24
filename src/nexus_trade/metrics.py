@@ -145,6 +145,45 @@ def monthly_pnl(result: BacktestResult) -> pd.Series:
     return daily["pnl"].groupby(months).sum()
 
 
+def _half_year(day) -> str:
+    return f"{day.year}H{1 if day.month <= 6 else 2}"
+
+
+PERIODS = {  # name -> label of the period a session belongs to
+    "week": lambda d: str((pd.Timestamp(d) - pd.Timedelta(days=d.weekday())).date()),
+    "month": lambda d: f"{d.year}-{d.month:02d}",
+    "quarter": lambda d: f"{d.year}Q{(d.month + 2) // 3}",
+    "half": _half_year,
+    "year": lambda d: str(d.year),
+}
+
+
+def gains_losses(trades: pd.DataFrame, sessions, by="month", net: str = "net_pnl"
+                 ) -> pd.DataFrame:
+    """Winning and losing trades added up separately per period, after costs.
+
+    One row per period that has a session, in order: ``start`` (its first session), ``gains``,
+    ``losses`` (zero or negative), ``net`` and ``trades``. ``by`` is a name in ``PERIODS`` or a
+    function from a session date to a label. ``trades`` needs ``session`` and the ``net`` column;
+    trades outside ``sessions`` are refused.
+    """
+    if not callable(by) and by not in PERIODS:
+        raise ValueError(f"by must be one of {', '.join(PERIODS)} or a function, not {by!r}")
+    label = by if callable(by) else PERIODS[by]
+    days = pd.Series(sorted(set(sessions)), dtype=object)
+    labels = pd.Series([label(d) for d in days], index=days.tolist(), dtype=object)
+    if not set(trades["session"]) <= set(labels.index):
+        raise ValueError("some trades are outside the given sessions")
+    out = days.groupby(labels.to_numpy(), sort=False).first().to_frame("start")
+    result = trades[net].astype(float)
+    period = trades["session"].map(labels)
+    columns = {"gains": result.clip(lower=0), "losses": result.clip(upper=0), "net": result}
+    for name, values in columns.items():
+        out[name] = values.groupby(period).sum().reindex(out.index, fill_value=0.0)
+    out["trades"] = result.groupby(period).size().reindex(out.index, fill_value=0).astype(int)
+    return out.rename_axis("period")
+
+
 def summarize(result: BacktestResult, risk_free_rate: float = 0.0) -> pd.DataFrame:
     """Performance summary as a table: section, metric, value, unit, note."""
     cfg, p, trades = result.config, result.portfolio, result.trades

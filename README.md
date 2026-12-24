@@ -6,6 +6,8 @@ A project dedicated to trading strategy research, backtesting, statistical analy
 
 Build a reliable environment for researching and evaluating trading strategies, starting with the Brazilian market (B3). Later phases may add statistical analysis and machine learning.
 
+**Documentation:** [`docs/`](docs/README.md) explains the strategies tested, ideas to evaluate next, bottlenecks, data sources and trading costs, in plain language.
+
 **Current state:** a small, transparent intraday backtesting framework for B3, driven from Jupyter notebooks. It holds one position at a time and is flat every night. The priority is correctness and transparency, not finding a profitable strategy.
 
 - **Phase 1:** B3 cash equities, long-only (`01_basic_backtest.ipynb`).
@@ -19,6 +21,7 @@ Build a reliable environment for researching and evaluating trading strategies, 
 
 ```text
 nexus_trade/
+├── docs/                     # strategies tested, ideas, bottlenecks, data sources, trading costs
 ├── data/historical/          # downloaded/imported market data (local cache, NOT committed)
 ├── notebooks/                # run in place; outputs stay local (stripped from commits)
 │   ├── 01_basic_backtest.ipynb   # B3 stock day trade (long-only) + report
@@ -132,7 +135,8 @@ Rerunning the same strategy and parameters overwrites the report; the period is 
   - equity before vs after tax;
   - drawdown;
   - daily P&L;
-  - monthly P&L;
+  - monthly P&L, before and after tax;
+  - gains and losses per month: winning trades, losing trades and the net result;
   - cumulative costs;
   - trade-result distribution;
   - the session of the largest loss.
@@ -516,6 +520,7 @@ python -m nexus_trade.paper status   # rewrite the page from the records only
 - **How often:** once a week is enough. Missed sessions are filled in, and a session is available from the next day.
 - **`plan.json`** holds the rules, the stop limits, the review date and the range expected from past results. It is written once. If it is edited, the tracker refuses to run.
 - **`sessions.csv` and `trades.csv`** are append-only and hold results without prices. If a recorded session no longer reproduces (revised data or changed code), the record is kept and a warning is printed.
+- **Gains and losses chart:** per month by default; `--by week`, `quarter`, `half` or `year` groups it another way.
 - **Trades with entry, stop, target and exit prices** are in `outputs/paper/trades_with_prices.csv`, on your machine only.
 - **Short sessions** (under 97% of the expected candles) wait until three later sessions exist, then are recorded with a note.
 - **Stop limit:** the fall that a strategy repeating its past would reach within a year 1 time in 10.
@@ -529,6 +534,8 @@ python -m nexus_trade.paper status   # rewrite the page from the records only
 - **Risk:** maximum drawdown (BRL and %, on bar-close equity), annualized Sharpe and Sortino ratios on daily returns, Calmar ratio, profitable months, profitable trading days, time in market.
 
 Daily returns include every session with data in the period, with or without trades; days without data are not filled. Sharpe and Sortino are annualized with √252 and need at least 20 daily returns; the risk-free rate and the Sortino target default to 0%. Calmar = annualized return / maximum drawdown (%). Returns on WIN are relative to the chosen capital for one contract: a sizing convention, not a margin simulation. Because WIN trades a fixed number of contracts whatever the equity, its Sharpe and Sortino use each day's P&L over the **initial** capital; percent returns on current equity would weigh the same R$ result more after losses, so a losing run could show a positive Sharpe. Stocks (sized from current cash) use percent returns on equity. `compact_metrics` gives the same numbers as one dict for comparison tables.
+
+`gains_losses(trades, sessions, by="month")` adds up winning and losing trades separately per week, month, quarter, half-year or year, or by any function from a date to a label; `report_figures.gains_losses_chart` draws it.
 
 Undefined metrics (no trades, no losing trades, too few observations) are shown as `n/a` with a note, never as zero. A profit factor with no losses is shown as ∞.
 

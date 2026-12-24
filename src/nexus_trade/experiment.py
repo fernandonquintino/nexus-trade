@@ -566,6 +566,7 @@ def write_report(res: ExperimentResult, root: str | Path = DEFAULT_REPORT_DIR) -
     titles = {
         "equity": "Equity before and after tax", "drawdown": "Drawdown",
         "daily_pnl": "Net P&L per session", "monthly_pnl": "Net P&L per month",
+        "gains_losses": "Gains and losses per month",
         "trade_pnl": "Distribution of trade results", "costs": "Cumulative costs",
         "worst_session": "Session of the largest losing trade",
     }

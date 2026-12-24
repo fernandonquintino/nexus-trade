@@ -53,6 +53,24 @@ The next three charts use the same money scale. The dashed line separates the ye
 
 ![Mean-reversion indicators](figures/indicators_reversion.png)
 
+### Gains and losses per month
+
+The curves above hide how much is won and given back inside a month. In these charts blue adds up the winning trades, red the losing ones, and the line joins the net results. All ten families are in the [strategies page](../../../../docs/strategies.md).
+
+![Dollar gap, gains and losses per month](figures/gains_losses_dollar.png)
+
+| Strategy | Positive months, 2022-24 | Positive months, test | Average gains, R$ | Average losses, R$ | Average net, R$ | Best month | Worst month |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SMA 50/200 | 21 of 36 | 10 of 23 | +769 | -671 | +97 | +1,687 (Mar 2026) | -1,334 (Aug 2026) |
+| Dollar gap | 26 of 36 | 14 of 23 | +650 | -469 | +181 | +1,920 (Mar 2026) | -1,726 (Oct 2026) |
+| Oil, first grid winner | 16 of 36 | 12 of 23 | +302 | -264 | +38 | +1,108 (Mar 2022) | -576 (Jul 2026) |
+| Candles, your rule | 9 of 36 | 11 of 23 | +502 | -507 | -5 | +714 (Apr 2024) | -493 (Oct 2023) |
+| Candles 10:30-11:00, your rule | 17 of 36 | 14 of 23 | +364 | -335 | +29 | +550 (Mar 2026) | -510 (Jul 2024) |
+
+- **The profit is a small difference between two large numbers.** SMA 50/200 won 769 a month and lost 671.
+- **Averages cover all 59 months,** January 2022 to 13 November 2026; the last month is partial.
+- **One month can decide a result.** The opening gap winner lost 2,278 in October 2026, more than half of its loss in the test.
+
 ## Candle rule: new entry windows
 
 The request named 10:30 to 11:00 twice, so three other windows were run as candidates for the second one. Everything else in the rule is unchanged. This section runs to 16 December 2026, the last stored WIN session.
@@ -113,7 +131,7 @@ Each idea was given a quick test on data already available. These are screens wi
 
 - **The test period is worn out.** The windows, the pair and the list of survivors were all picked with 2025-2026 in view.
 - **Swing and mix figures** use index levels, not products: no fund fees or income tax, 0.10% per switch, and no cost for keeping the fixed weights. The S&P 500 series leaves out dividends, which understates it.
-- **Dollar future costs are assumed** (R$ 6.50 per round trip). Stocks assume B3's 0.023% per side plus half a cent.
+- **Dollar future costs are assumed** (R$ 6.50 per round trip; B3's fee table gives about [R$ 7.26](../../../../docs/trading-costs.md), which would make the result worse). Stocks assume B3's 0.023% per side plus half a cent.
 - **The slower-candle test is an approximation:** on 5 minutes it gives +4,042 and +1,459, against +3,620 in 2022-2024 from the full engine.
 - Backtest results, not investment advice.
 
