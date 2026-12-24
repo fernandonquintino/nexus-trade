@@ -57,6 +57,7 @@ nexus_trade/
 │   ├── analysis.py           # bootstrap, DSR, PBO, FDR, post-hoc rules, capital, walk-forward
 │   ├── robustness.py         # WIN robustness study: experiment sets, procedures, freeze
 │   ├── robustness_report.py  # robustness pages (Markdown + PNG)
+│   ├── paper.py              # paper-trading tracker: frozen plan, append-only records, page
 │   ├── study_report.py       # Markdown study summary (comparison, heatmaps, stage 2)
 │   ├── report_figures.py     # static PNG charts for reports (matplotlib)
 │   └── visualization.py      # interactive Plotly charts and readable tables (notebooks)
@@ -313,6 +314,7 @@ Each strategy's module docstring and registered `description` (copied into its r
 - **Fair-value gap:** needs the `fair_gap` column from `nexus_trade.fair_value.add_fair_gap` (drivers such as `WDO$N` from the terminal, plus their roll sessions). Positive in every year 2022-2026, but much weaker in the holdout and not proven ([comparison](outputs/reports/studies/oil/comparison.md)).
 - **Candle momentum:** at most one entry per session, while flat. The averages run across sessions and, in the study, restart at each contract roll. Positive in the 2025-2026 holdout but with intervals that include zero; the winner of a 1,296-combination grid lost money there, and no average type was reliably better (`08_candle_momentum.ipynb`, [summary](outputs/reports/studies/candles/summary.md)).
 - **All strategies compared:** one table and one chart scale for every WIN strategy, four more entry windows for the candle rule, and quick screens of alternatives (other markets, slower candles, machine learning, swing trading against the CDI rate). None is a reasonably safe profit yet (`09_strategy_comparison.ipynb`, [summary](outputs/reports/studies/comparison/summary.md)).
+- **Paper trading:** SMA 50/200, the dollar gap and the candle rule at 10:30-11:00, frozen on 2026-12-23 and recorded on every later session ([page](outputs/reports/studies/paper/summary.md)). See [Paper trading](#paper-trading).
 - **Mean reversion exits** use `exit_long` / `exit_short` columns: they only close a position of that direction and never reverse it.
 - Deferred variants (not implemented): Donchian fresh-breakout-only, Bollinger re-entry inside the band, gap full-fill target, 15-minute ORB bars.
 
@@ -500,6 +502,23 @@ Protocol:
 4. **Stage E** (notebook 06): refuses to run unless `refinements.json` is committed unchanged; evaluates the frozen refinements on 2025-2026, a **seen holdout** (its baseline aggregates were viewed before the refinements were designed: not a clean test), continues the walk-forward through 2026, and runs the executable versions. The forward test starts at the first session after the freeze commit.
 
 No pass/fail: each strategy gets an evidence profile (walk-forward folds, intervals, Deflated Sharpe, PBO, stability, breakeven slippage, concentration, required capital, seen holdout).
+
+## Paper trading
+
+`nexus_trade.paper` follows frozen strategies on sessions that did not exist when they were chosen: the only clean test left, since 2025-2026 has been looked at many times.
+
+```powershell
+python -m nexus_trade.paper          # record new sessions and rewrite the page
+python -m nexus_trade.paper status   # rewrite the page from the records only
+```
+
+- **Before running it,** open MetaTrader 5 and log in. The tracker never starts the terminal and only reads market data: no order is ever sent. Without the terminal it uses stored data.
+- **How often:** once a week is enough. Missed sessions are filled in, and a session is available from the next day.
+- **`plan.json`** holds the rules, the stop limits, the review date and the range expected from past results. It is written once. If it is edited, the tracker refuses to run.
+- **`sessions.csv` and `trades.csv`** are append-only and hold results without prices. If a recorded session no longer reproduces (revised data or changed code), the record is kept and a warning is printed.
+- **Trades with entry, stop, target and exit prices** are in `outputs/paper/trades_with_prices.csv`, on your machine only.
+- **Short sessions** (under 97% of the expected candles) wait until three later sessions exist, then are recorded with a note.
+- **Stop limit:** the fall that a strategy repeating its past would reach within a year 1 time in 10.
 
 ## Performance metrics
 

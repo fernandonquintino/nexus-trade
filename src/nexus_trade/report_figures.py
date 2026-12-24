@@ -486,3 +486,36 @@ def histogram_chart(values, title: str, xlabel: str, path, marker: float | None 
         ax.axvline(marker, color=RED, linewidth=1.5)
     ax.set_xlabel(xlabel)
     return _save(fig, Path(path))
+
+
+def paper_chart(plan: dict, items, path):
+    """Paper-trading progress: one panel per strategy on a common scale, with the range expected
+    from past results and the level at which the strategy stops."""
+    review = plan["review_sessions"]
+    longest = max((len(p.net) for p in items), default=0)
+    right = min(max(review, int(longest * 1.1)), plan["strategies"][0]["expected"]["sessions"][-1])
+    fig, axes = plt.subplots(1, len(items), figsize=(11, 3.9), sharey=True, layout="constrained",
+                             squeeze=False)
+    for ax, p, s in zip(axes[0], items, plan["strategies"], strict=True):
+        e = s["expected"]
+        x = np.arange(right + 1)
+        lo, hi = (np.interp(x, e["sessions"], e[k]) for k in ("lo", "hi"))
+        ax.fill_between(x, lo, hi, color=BLUE, alpha=0.13, linewidth=0,
+                        label="95% range from past results")
+        total = np.r_[0.0, p.net.cumsum().to_numpy()]
+        n = len(total) - 1
+        floor = np.maximum.accumulate(total) - p.limit
+        ax.plot(np.r_[np.arange(n + 1), right], np.r_[floor, floor[-1]], color=RED, linewidth=1.5,
+                linestyle="--", label="stop level")
+        ax.plot(np.arange(n + 1), total, color=BLUE, linewidth=2, label="paper result")
+        ax.plot([n], [total[-1]], "o", color=BLUE, markersize=7, markeredgecolor="white",
+                markeredgewidth=1.5)
+        ax.axhline(0, color=INK_2, linewidth=1)
+        ax.set_title(f"{p.name}: {total[-1]:+,.0f}")
+        ax.set_xlabel("sessions since the start")
+        ax.set_xlim(0, right)
+        _money_axis(ax)
+    axes[0][0].set_ylabel("cumulative result, R$")
+    handles, labels = axes[0][0].get_legend_handles_labels()
+    fig.legend(handles[::-1], labels[::-1], loc="outside lower center", ncols=3)
+    return _save(fig, Path(path))
