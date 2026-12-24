@@ -2,6 +2,7 @@
 
     python -m nexus_trade.paper            # record new sessions and rewrite the page
     python -m nexus_trade.paper status     # rewrite the page from the records only
+    python -m nexus_trade.paper --by quarter   # group the gains and losses chart by quarter
 
 * ``plan.json`` fixes the strategies, the first session that counts, each drawdown limit, the
   review date and the range expected from past results. It is written once (``freeze_plan``).
@@ -33,7 +34,7 @@ from nexus_trade.data import PROJECT_ROOT, _today
 from nexus_trade.experiment import Experiment, _table
 from nexus_trade.fair_value import add_fair_gap, known_closes
 from nexus_trade.market import WIN
-from nexus_trade.metrics import SESSIONS_PER_MONTH
+from nexus_trade.metrics import PERIODS, SESSIONS_PER_MONTH, gains_losses
 from nexus_trade.research import (
     experiment_from_record,
     experiment_record,
@@ -424,8 +425,8 @@ def _progress_table(items: list[Progress]) -> str:
                   rows, align="llrrrrrr")
 
 
-def write_page(plan: dict, folder: Path = PAPER_DIR) -> Path:
-    from nexus_trade.report_figures import paper_chart
+def write_page(plan: dict, folder: Path = PAPER_DIR, by: str = "month") -> Path:
+    from nexus_trade.report_figures import gains_losses_chart, paper_chart
     sessions, trades = load_records(plan, folder)
     items = progress(plan, sessions, trades)
     combined = items[-1].net
@@ -446,6 +447,16 @@ def write_page(plan: dict, folder: Path = PAPER_DIR) -> Path:
           "orders. For comparison, R$ 10,000 in CDI earned about R$ 127 a month in 2025-2026 "
           "([comparison](../comparison/summary.md)).", "", _progress_table(items), "",
           "![Progress](figures/progress.png)", ""]
+    if days:
+        panels = {p.name: gains_losses(
+            trades[(trades["strategy"] == p.name) & trades["session"].isin(p.net.index)],
+            p.net.index, by, net="net") for p in items[:-1]}
+        gains_losses_chart(panels, f"Gains and losses per {by}, after costs and before tax",
+                           folder / "figures" / "gains_losses.png", by)
+        md += [f"## Gains and losses per {by}", "",
+               f"Blue adds up the winning trades of each {by}, red the losing ones, and the line "
+               "is the net result.", "",
+               f"![Gains and losses per {by}](figures/gains_losses.png)", ""]
     if len(trades):
         last = trades.sort_values(["session", "entry_time"]).tail(15).iloc[::-1]
         rows = [[t.session, t.strategy, "buy" if t.direction == "long" else "sell",
@@ -501,7 +512,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m nexus_trade.paper",
                                      description="Paper-trading tracker (read-only market data)")
     parser.add_argument("command", nargs="?", choices=("update", "status"), default="update")
-    command = parser.parse_args(argv).command
+    parser.add_argument("--by", choices=tuple(PERIODS), default="month",
+                        help="period of the gains and losses chart")
+    args = parser.parse_args(argv)
+    command = args.command
     plan = load_plan()
     if command == "update":
         from nexus_trade.mt5 import OFFLINE_ENV, offline
@@ -517,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  Waiting for complete data: {day} ({why})")
         for line in result.changed:
             print(f"  WARNING, a recorded session no longer reproduces: {line}")
-    path = write_page(plan)
+    path = write_page(plan, PAPER_DIR, args.by)
     for p in progress(plan, *load_records(plan)):
         print(f"  {p.name:<22}{p.net.sum():>+10,.2f}  {p.trades:>4} trades"
               + ("" if p.name == ALL else f"  {p.status}"))

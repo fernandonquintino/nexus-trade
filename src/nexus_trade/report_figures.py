@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from nexus_trade.metrics import daily_performance, drawdown  # noqa: E402
+from nexus_trade.metrics import daily_performance, drawdown, gains_losses  # noqa: E402
 from nexus_trade.visualization import price_overlays  # noqa: E402
 
 BLUE, ORANGE, RED = "#257de0", "#f47230", "#ec4647"
@@ -187,6 +187,9 @@ def save_report_figures(result, signals: pd.DataFrame, data: pd.DataFrame,
         "drawdown": drawdown_chart(daily, after_daily, initial, directory / "drawdown.png"),
         "daily_pnl": daily_pnl_chart(daily, directory / "daily_pnl.png"),
         "monthly_pnl": monthly_pnl_chart(monthly, directory / "monthly_pnl.png"),
+        "gains_losses": gains_losses_chart(
+            {"All trades": gains_losses(result.trades, daily.index)},
+            "Gains and losses per month (before tax)", directory / "gains_losses.png"),
         "costs": costs_chart(daily, directory / "costs.png"),
     }
     trades = result.trades
@@ -485,6 +488,52 @@ def histogram_chart(values, title: str, xlabel: str, path, marker: float | None 
     if marker is not None:
         ax.axvline(marker, color=RED, linewidth=1.5)
     ax.set_xlabel(xlabel)
+    return _save(fig, Path(path))
+
+
+def gains_losses_chart(panels: dict[str, pd.DataFrame], title: str, path, by: str = "month",
+                       split=None):
+    """Winning trades above zero, losing trades below, and a line joining the net results.
+
+    ``panels``: name -> table from ``metrics.gains_losses``, stacked on one money scale. ``by``
+    only names the periods in the text (use "period" for a custom grouping). ``split``: first
+    date of the test period; a dashed line marks it and the totals are given for each side.
+    """
+    starts = pd.concat([t["start"] for t in panels.values()])
+    starts = starts[~starts.index.duplicated()].sort_values()
+    x = np.arange(len(starts))
+    cut = None if split is None else int((starts < split).sum()) - 0.5
+    fig, axes = plt.subplots(len(panels), 1, figsize=(12.5, 2.9 * len(panels) + 0.9),
+                             sharex=True, sharey=True, layout="constrained", squeeze=False)
+    for ax, (name, table) in zip(axes[:, 0], panels.items(), strict=True):
+        at = starts.index.get_indexer(table.index)
+        ax.bar(at, table["gains"], 0.78, color=BLUE, label="winning trades")
+        ax.bar(at, table["losses"], 0.78, color=RED, label="losing trades")
+        ax.plot(at, table["net"], color="white", linewidth=3.6, zorder=3)  # halo over the bars
+        ax.plot(at, table["net"], color=INK, linewidth=1.5, marker="o", markersize=4.5,
+                markeredgecolor="white", markeredgewidth=0.8, zorder=4, label="net result")
+        ax.axhline(0, color=INK_2, linewidth=1)
+        total = f"{table['net'].sum():+,.0f}"
+        if cut is not None:
+            before = table["start"] < split
+            total = (f"{table.loc[before, 'net'].sum():+,.0f} before the dashed line, "
+                     f"{table.loc[~before, 'net'].sum():+,.0f} after")
+            ax.axvline(cut, color=INK_2, linewidth=1.2, linestyle=(0, (4, 3)))
+        ax.set_title(f"{name}: {total}; {(table['net'] > 0).sum()} of {len(table)} {by}s positive",
+                     fontsize=10)
+        ax.set_ylabel("R$")
+        ax.grid(axis="x", visible=False)
+        ax.set_axisbelow(True)
+        _money_axis(ax)
+    step = int(np.ceil(len(x) / 20))
+    axes[-1, 0].set_xticks(x[::step], starts.index[::step],
+                           rotation=45 if len(x) > 12 else 0)
+    axes[-1, 0].set_xlim(-0.7, len(x) - 0.3)
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    order = [labels.index(n) for n in ("winning trades", "losing trades", "net result")]
+    fig.legend([handles[i] for i in order], [labels[i] for i in order],
+               loc="outside lower center", ncols=3)
+    fig.suptitle(title, x=0.005, ha="left", fontsize=11, fontweight="bold")
     return _save(fig, Path(path))
 
 
